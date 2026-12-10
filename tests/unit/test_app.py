@@ -4019,3 +4019,30 @@ def test_session_badge_in_the_results_slot_has_a_hint_and_opens_it_on_click():
 def test_a_hint_popup_hides_the_tooltip_it_would_sit_under():
     """CSS, so it covers the Vue-slot badges too (checked in a real run)."""
     assert "body:has(.q-menu .bfrd-hint) .q-tooltip { display: none; }" in app_module._CSS
+
+
+async def test_a_second_click_on_a_badge_closes_its_popup(user):
+    await user.open("/")
+    await set_text(user, "name of operating system")
+    [chip] = user.find(marker="badge-dialect").elements
+    _tooltip, menu = hint_parts(chip)
+
+    user.find(marker="badge-dialect").click()
+    await asyncio.sleep(0.05)
+    assert menu.value is True
+    user.find(marker="badge-dialect").click()
+    await asyncio.sleep(0.05)
+
+    assert menu.value is False
+
+
+async def test_removing_the_pick_does_not_open_the_chips_popup(user, monkeypatch):
+    await evaluated_summary_fleet(user, monkeypatch, *PICK_FLEET)
+    await pick(user, "Linux Debian 11")
+    _tooltip, menu = hint_parts(pick_chip(user))
+
+    pick_chip(user).set_value(False)  # what its ✕ does
+    await asyncio.sleep(0.05)
+
+    assert menu.value is False
+    assert not pick_chip(user).visible

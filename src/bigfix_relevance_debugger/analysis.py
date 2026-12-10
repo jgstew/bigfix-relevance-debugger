@@ -152,6 +152,8 @@ class AnalysisView:
     """Client platforms the expression's inspectors exist on (``"debian"``,
     ``"macos"``, ``"rhel"``, ``"ubuntu"``, ``"windows"``), sorted. Empty when
     the text did not parse."""
+    unknown_names: tuple[str, ...]
+    """Names no inspector dump defines (the analyzer's ``unknown_references``)."""
     complexity_score: float
     evaluation_cost: float
     complexity_drivers: tuple[tuple[str, float], ...]
@@ -355,6 +357,7 @@ def summarize(text: str, mode: str = AUTO) -> AnalysisView:
         type_names=() if value is None else tuple(sorted(value.types or ())),
         type_errors=type_errors,
         platforms=platforms,
+        unknown_names=analysis.unknown_references,
         complexity_score=complexity.score,
         evaluation_cost=complexity.evaluation_cost,
         complexity_drivers=tuple(complexity.contributions),
@@ -426,20 +429,54 @@ def short_label(text: str, limit: int = BADGE_LABEL_MAX) -> str:
     return cut.rstrip(" ,;:") + "\u2026"
 
 
-def _platform_list(platforms: tuple[str, ...]) -> str:
-    if len(platforms) == 1:
-        return f"Runs on {platforms[0]} only, the one client platform"
-    return f"Runs on {', '.join(platforms)}: the client platforms"
+EMPTY_DIALECT_HINT = "Type relevance to see which dialect it runs as and where it runs."
+
+
+def _num(value: float) -> str:
+    """A score for display: one decimal at most."""
+    return f"{round(value, 1):g}"
+
+
+def _platforms_exact(view: AnalysisView) -> bool:
+    """Whether ``view.platforms`` was narrowed by every part of the statement.
+
+    The analyzer counts a part it couldn't place as running everywhere, so
+    an unknown name, an unknown type or a type error leaves the platforms a
+    superset. An approximation until the analyzer says so itself
+    (jgstew/bigfix-relevance-analyzer#276).
+    """
+    return (
+        not view.unknown_names
+        and not view.type_errors
+        and view.type_plurality not in (None, "unknown")
+        and bool(view.type_names)
+    )
+
+
+def _platform_sentence(view: AnalysisView) -> str:
+    names = ", ".join(view.platforms)
+    if not _platforms_exact(view):
+        return (
+            f"Its known inspectors exist on {names}; the analyzer couldn't place every "
+            "part of it, so it may run on fewer."
+        )
+    if len(view.platforms) == 1:
+        return f"Runs on {names} only, the one client platform with every inspector it uses."
+    return f"Runs on {names}: the client platforms with every inspector it uses."
 
 
 def _dialect_hint(view: AnalysisView) -> str:
-    how = "Auto" if view.dialect_mode == AUTO else "Picked"
-    parts = [f"{how}: runs as {view.dialect} relevance, since {view.dialect_reason}."]
+    if not view.text.strip():
+        return EMPTY_DIALECT_HINT
+    if view.dialect_mode == AUTO:
+        parts = [f"Auto: runs as {view.dialect} relevance, since {view.dialect_reason}."]
+    else:
+        parts = [f"Picked in the Dialect picker: runs as {view.dialect} relevance."]
     if SESSION in view.run_dialects:
         parts.append("Session relevance is evaluated by each configured BigFix server.")
     if CLIENT in view.run_dialects:
         if view.platforms:
-            parts.append(f"{_platform_list(view.platforms)} with every inspector it uses.")
+            parts.append(_platform_sentence(view))
         elif view.parse_error is not None:
             parts.append("It doesn't parse, so which client platforms it runs on is unknown.")
     return " ".join(parts)
@@ -459,7 +496,11 @@ def _type_hint(view: AnalysisView) -> str:
         parts.append(f"Type: {' or '.join(view.type_names)}.")
     else:
         parts.append("The analyzer can't tell its type.")
-    if plurality == "singular" and view.type_names == ("boolean",):
+    if view.type_errors:
+        parts.append("That is as far as the analyzer can tell: it found type errors.")
+    elif (
+        CLIENT in view.run_dialects and plurality == "singular" and view.type_names == ("boolean",)
+    ):
         parts.append("A singular boolean can be used as applicability relevance.")
     return " ".join(parts)
 
@@ -471,7 +512,7 @@ def _metric(name: str) -> str:
 def _complexity_hint(view: AnalysisView, top: int = 3) -> str:
     hint = "Readability plus evaluation cost, as the analyzer scores it; higher is worse."
     if view.complexity_drivers:
-        drivers = ", ".join(f"{_metric(n)} {v:g}" for n, v in view.complexity_drivers[:top])
+        drivers = ", ".join(f"{_metric(n)} {_num(v)}" for n, v in view.complexity_drivers[:top])
         hint += f" Most of it here: {drivers}."
     return hint
 
@@ -480,13 +521,14 @@ def _cost_hint(view: AnalysisView) -> str:
     hint = "What it costs the engine to evaluate, apart from how hard it is to read."
     if not view.cost_rules:
         return hint + " No inspector here is known to be expensive."
-    shares = ", ".join(f"{r.label} {r.cost:g}" for r in view.cost_rules)
-    return f"{hint} From: {shares}."
+    # The analyzer gives a rule's cost per use, not how many uses it charged.
+    each = ", ".join(f"{r.label} ({_num(r.cost)} each)" for r in view.cost_rules)
+    return f"{hint} From: {each}."
 
 
-def _costly_hint(rule: CostRuleView) -> str:
-    hint = f"{rule.label}: {rule.why}. It costs {rule.cost:g} here."
-    if rule.platforms:
+def _costly_hint(view: AnalysisView, rule: CostRuleView) -> str:
+    hint = f"{rule.label}: {rule.why}. Each use costs {_num(rule.cost)} here."
+    if rule.platforms and CLIENT in view.run_dialects:
         hint += f" Its inspectors exist on {', '.join(rule.platforms)}."
     return hint
 
@@ -507,17 +549,19 @@ def analysis_badges(view: AnalysisView) -> tuple[BadgeView, ...]:
     badges.append(
         BadgeView(
             "complexity",
-            f"complexity: {view.complexity_score:g}",
+            f"complexity: {_num(view.complexity_score)}",
             "speed",
             None,
             _complexity_hint(view),
         )
     )
     badges.append(
-        BadgeView("cost", f"cost: {view.evaluation_cost:g}", "payments", None, _cost_hint(view))
+        BadgeView("cost", f"cost: {_num(view.evaluation_cost)}", "payments", None, _cost_hint(view))
     )
     badges.extend(
-        BadgeView("costly", rule.label, "warning", "warning", _costly_hint(rule), outline=False)
+        BadgeView(
+            "costly", rule.label, "warning", "warning", _costly_hint(view, rule), outline=False
+        )
         for rule in view.cost_rules
     )
     return tuple(badges)

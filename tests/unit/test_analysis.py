@@ -673,7 +673,7 @@ def test_complexity_hint_names_what_drives_the_score():
 def test_complexity_hint_uses_plain_words_for_the_metrics():
     hint = _badge(summarize("(1;2)"), "complexity").hint
 
-    assert "; clauses 4" in hint or "clauses 4" in hint
+    assert "; clauses 4" in hint
     assert "semicolon_clauses" not in hint
 
 
@@ -684,10 +684,10 @@ def test_cost_hint_with_no_costly_inspector():
     assert "No inspector here is known to be expensive" in badge.hint
 
 
-def test_cost_hint_names_each_costly_family_and_its_share():
+def test_cost_hint_names_each_costly_family():
     hint = _badge(summarize('sha1 of file "c:\\x"'), "cost").hint
 
-    assert "hashing 12" in hint
+    assert "hashing (12 each)" in hint
 
 
 def test_costly_inspector_hint_says_why_and_where():
@@ -709,3 +709,80 @@ def test_costly_inspector_views_follow_the_analyzer():
     assert rule.cost == view.evaluation_cost
     assert "directory tree" in rule.why
     assert "windows" in rule.platforms
+
+
+# --- badge hints: review of PR 56 ----------------------------------------------------
+
+NESTED = 'names of bes fixlets whose (exists (name of it as lowercase) whose (it contains "a"))'
+
+
+def test_cost_hint_gives_each_familys_cost_per_use():
+    view = summarize('(sha1 of file "c:\\x", sha256 of file "c:\\y")')
+
+    assert view.evaluation_cost == 24
+    assert "hashing (12 each)" in _badge(view, "cost").hint
+    assert "Each use costs 12 here" in _badge(view, "costly").hint
+
+
+@pytest.mark.parametrize(
+    ("text", "mode"),
+    [
+        ('exists wmi select "x"', "auto"),  # an unknown name
+        ("names of bes computers", "client"),  # session-only names checked as client
+        ('if true then 1 else "a"', "auto"),  # a type error
+    ],
+)
+def test_dialect_hint_softens_the_platforms_when_the_analyzer_couldnt_place_everything(text, mode):
+    hint = _badge(summarize(text, mode), "dialect").hint
+
+    assert "every inspector it uses" not in hint
+    assert "Its known inspectors exist on" in hint
+
+
+def test_dialect_hint_for_empty_text_asks_for_relevance():
+    for text in ("", "   "):
+        hint = _badge(summarize(text), "dialect").hint
+        assert hint == analysis.EMPTY_DIALECT_HINT
+        assert "parse" not in hint
+
+
+def test_dialect_hint_when_picked_says_so_without_a_reason():
+    hint = _badge(summarize("now", "both"), "dialect").hint
+
+    assert hint.startswith("Picked in the Dialect picker: runs as session + client relevance.")
+    assert "since" not in hint
+
+
+def test_type_hint_hedges_when_there_are_type_errors():
+    hint = _badge(summarize('if true then 1 else "a"'), "type").hint
+
+    assert "type errors" in hint
+
+
+def test_applicability_note_only_for_client_relevance():
+    assert "applicability" not in _badge(summarize("true", "session"), "type").hint
+    assert "applicability" in _badge(summarize("true", "client"), "type").hint
+
+
+def test_numbers_are_rounded_in_labels_and_hints():
+    view = summarize(NESTED)
+    complexity = _badge(view, "complexity")
+
+    assert complexity.label == f"complexity: {round(view.complexity_score, 1):g}"
+    assert "nesting 8.5" in complexity.hint
+    assert "8.48" not in complexity.hint
+
+
+def test_costly_hint_names_client_platforms_only_for_client_relevance():
+    hint = _badge(summarize('sha1 of "abc"', "session"), "costly").hint
+
+    assert "exist on" not in hint
+
+
+def test_cost_rules_are_in_costly_inspectors_order():
+    view = summarize(
+        'exists key "HKLM\\x" of registry and exists wmi select "x" and sha1 of file "c:\\x" = ""'
+    )
+
+    assert tuple(r.label for r in view.cost_rules) == view.costly_inspectors
+    assert len(view.cost_rules) >= 2

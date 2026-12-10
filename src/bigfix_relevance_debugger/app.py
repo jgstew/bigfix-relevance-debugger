@@ -279,7 +279,8 @@ body.body--dark { background: #121212; }
 /* Badge hints (tooltip and click popup): wrap long text into a readable column. */
 .bfrd-hint { max-width: 28rem; white-space: normal; }
 /* A click shows the hint in a popup while the pointer is still over the badge:
-   hide the tooltip then, or it covers the popup. */
+   hide the tooltip then, or it covers the popup. Needs :has() (Chromium 105,
+   Safari 15.4); without it the tooltip just overlaps the popup. */
 body:has(.q-menu .bfrd-hint) .q-tooltip { display: none; }
 /* The zoom buttons set --bfrd-zoom. Inside the layout, not on <html>: Quasar
    measures the header to place the page, and zoom on <html> throws that off. */
@@ -296,15 +297,15 @@ def add_hint(element: ui.element, text: str) -> ui.element:
     """Show ``text`` in a tooltip on hover, and in a popup on click.
 
     For badges with no click action of their own: hover doesn't exist on a
-    touch screen, so a click shows the same text. The click handler opens the
-    popup (``no-parent-event`` stops QMenu opening itself), so the page tests
-    can click and see it open.
+    touch screen, so a click shows the same text, and a second click hides
+    it. The click handler toggles the popup (``no-parent-event`` stops QMenu
+    opening itself), so the page tests can click and see it.
     """
     with element:
         ui.tooltip(text).classes("bfrd-hint")
         with ui.menu().props("no-parent-event") as popup:
             ui.label(text).classes("q-pa-sm bfrd-hint")
-    element.on("click", popup.open)
+    element.on("click", popup.toggle)
     return element.classes("cursor-pointer")
 
 

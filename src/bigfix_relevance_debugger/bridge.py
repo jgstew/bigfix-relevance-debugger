@@ -8,7 +8,8 @@ Methods (args -> result):
 
 * ``info`` {} -> python, platform, versions, secrets (the store's name), data_dir
 * ``analyze`` {text, mode?} -> the ``AnalysisView`` + ``highlight``: [{start, end, kind}]
-  + ``badges``: [{key, label, icon, color, hint, outline}] (hint: tooltip text)
+  + ``badges``: [{key, label, icon, color, hint, outline}] (hint: tooltip text;
+  color: a Quasar colour name, null for the default, primary)
 * ``connections`` {} -> connections, has_secret {name: bool}, backends
 * ``save_connection`` {connection, password?} -> {}
 * ``delete_connection`` {name} -> {}
