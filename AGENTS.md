@@ -263,6 +263,12 @@ trusted publishing. **Never tag by hand:** an existing tag is how the
 workflow knows a version is already released, so a hand-made tag means that
 version never reaches PyPI.
 
+The release's wheel smoke test skips macOS by default (only pull requests
+run it there, since macOS runners can queue for a long time). Tick **macos**
+in Run workflow to include it. `test.yaml`'s `macos` input does the same for
+a manual test run, and `tests/unit/test_repo_config.py` pins which triggers
+get macOS.
+
 Until the repository variable `PYPI_PUBLISH` is `true`, the release job
 (tag, GitHub release, PyPI) is skipped, but the version check and the test
 and pre-commit gates still run, so Run workflow on `main` tests everything
