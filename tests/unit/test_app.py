@@ -3077,11 +3077,13 @@ async def test_target_count_updates_when_a_target_is_ticked(inventory_user):
 def fake_arches(calls: list[str] | None = None, *, fail: bool = False):
     """A resolve_container_arches that, like the real one, asks only about unknown images."""
 
-    async def resolve(form, *, known=None, **kwargs):
+    async def resolve(form, *, known=None, only=None, **kwargs):
         if fail:
             raise RuntimeError("engine went away")
         known = known or {}
         images = [i.strip() for i in form.container_images.split(",") if i.strip()]
+        if only is not None:
+            images = [i for i in images if i in only]
         if calls is not None:
             calls.extend(i for i in images if i not in known)
         return {image: list(known.get(image, ["x86_64", "arm64"])) for image in images}
@@ -3722,3 +3724,214 @@ async def test_a_saas_password_is_kept_in_memory_with_no_save_box(user, monkeypa
     user.find(marker="password-input").type("s3cret")
     user.find(marker="password-sign-in").click()
     assert provided == [("prod", "s3cret", False)]
+
+
+# --- auto-targeting by OS (issue 51) ---------------------------------------------------------
+
+WIN_HOST = Target(kind="ssh", name="win-box", platform="windows")
+MAC_HOST = Target(kind="ssh", name="mac-box", platform="macos")
+REGISTRY_TEXT = 'exists keys "HKLM\\Software" of registry'
+
+
+def targeting_reason(user) -> str:
+    return hidden_element(user, "targeting-reason").text
+
+
+def recording_stream(seen: list[list[str]]):
+    async def fake_stream(text, targets, opts, **upstream):
+        seen.append([t.name for t in targets])
+        for t in targets:
+            yield ClientRelevanceResult(host=t.name, transport="ssh", client_relevance=text)
+
+    return fake_stream
+
+
+async def test_auto_targeting_skips_hosts_on_another_os(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, REGISTRY_TEXT)
+
+        [picker] = user.find(marker="targeting").elements
+        assert picker.value == "auto"
+        assert "windows only" in targeting_reason(user)
+        assert "skipping 1 of 2" in targeting_reason(user)
+        await count_reads(user, "1 system")
+
+        user.find(marker="evaluate").click()
+        await user.should_see("1 / 1")
+        assert seen == [["win-box"]]
+
+
+async def test_targeting_all_runs_every_selected_host(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, REGISTRY_TEXT)
+        [picker] = user.find(marker="targeting").elements
+
+        picker.set_value("all")
+
+        assert "set to all selected" in targeting_reason(user)
+        await count_reads(user, "2 systems")
+        user.find(marker="evaluate").click()
+        await user.should_see("2 / 2")
+        assert seen == [["win-box", "mac-box"]]
+
+
+async def test_auto_targeting_follows_the_text_at_the_click(monkeypatch, tmp_path):
+    # Typed then clicked within the debounce: the run uses the text as it is now.
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, "name of operating system")
+        await count_reads(user, "2 systems")
+
+        editor(user).set_value(REGISTRY_TEXT)
+        user.find(marker="evaluate").click()
+
+        await user.should_see("1 / 1")
+        assert seen == [["win-box"]]
+
+
+async def test_auto_targeting_runs_all_when_none_fit_and_says_so(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [MAC_HOST])
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, REGISTRY_TEXT)
+
+        assert "running it anyway" in targeting_reason(user)
+        user.find(marker="evaluate").click()
+
+        await notified(user, "no selected target is windows")
+        await user.should_see("1 / 1")
+        assert seen == [["mac-box"]]
+
+
+async def test_targeting_is_off_for_session_only(user):
+    await user.open("/")
+    [picker] = user.find(marker="targeting").elements
+
+    await set_text(user, "names of bes computers")
+
+    assert targeting_reason(user) == ""
+    assert not picker.enabled
+    await set_text(user, "name of operating system")
+    assert picker.enabled
+
+
+async def test_targeting_reason_is_empty_until_there_is_text(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await count_reads(user, "2 systems")
+
+        assert targeting_reason(user) == ""
+
+
+async def test_targets_picker_shares_the_dialect_row(user):
+    await user.open("/")
+
+    [row] = user.find(marker="pickers").elements
+
+    assert {"dialect", "targeting"} <= {m for e in row.descendants() for m in e._markers}
+
+
+def count_systems(user) -> int:
+    """The header count's client systems: ``"3 systems + BigFix server"`` is 3."""
+    return int(toggle(user).text.split()[0])
+
+
+async def test_a_skipped_container_is_not_looked_up(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST])
+    calls: list[str] = []
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "resolve_container_arches", fake_arches(calls))
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, REGISTRY_TEXT)
+        user.find(marker="target-container").click()  # debian:11, auto arch
+        await user.should_see("skipping 1 of 2")
+
+        await after_arch_lookup()
+        await count_reads(user, "1 system")
+        user.find(marker="evaluate").click()
+        await user.should_see("1 / 1")
+
+        assert seen == [["win-box"]]
+        assert calls == []
+
+
+async def test_the_count_matches_the_run_across_sources(monkeypatch, tmp_path):
+    # Local (macOS here, unknown on Linux), a debian container, Fast Query
+    # (unknown) and two inventory hosts: whatever is skipped, count == run.
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "resolve_container_arches", fake_arches())
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+    monkeypatch.setattr(app_module, "fastquery_connections", lambda: ["lab"])
+    monkeypatch.setattr(app_module, "fastquery_session", object)
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, REGISTRY_TEXT)
+        user.find(marker="target-local").click()
+        user.find(marker="target-container").click()
+        user.find(marker="target-fastquery").click()
+        user.find(marker="fastquery-computers").type("1")
+        await after_arch_lookup()
+        counted = count_systems(user)
+
+        user.find(marker="evaluate").click()
+        await user.should_see(f"{counted} / {counted}")
+
+        [ran] = seen
+        assert len(ran) == counted
+        assert "win-box" in ran
+        assert "lab" in ran
+        assert "mac-box" not in ran
+        assert not any(name.startswith("debian") for name in ran)
+        await user.should_see("auto-targeting: windows only; skipping")  # the activity log
+
+
+async def test_both_dialects_count_and_run_the_narrowed_targets(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+    seen: list[list[str]] = []
+    calls: list[str] = []
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+    monkeypatch.setattr(app_module, "stream_session", fake_session(calls))
+    text = 'exists keys "x" of registry and exists bes computers'
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, text)
+
+        await count_reads(user, "1 system + BigFix server")
+        user.find(marker="evaluate").click()
+        await user.should_see("2 / 2")
+
+        assert seen == [["win-box"]]
+        assert calls == [text]

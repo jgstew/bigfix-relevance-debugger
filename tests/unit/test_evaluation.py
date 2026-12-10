@@ -35,6 +35,7 @@ from bigfix_relevance_debugger.evaluation import (
     SESSION_CONNECT_TIMEOUT_S,
     SESSION_HOST_UNKNOWN,
     TALLY_LIMIT,
+    TARGETING_ALL,
     AnswerTally,
     EvalOptions,
     LevelResult,
@@ -48,6 +49,7 @@ from bigfix_relevance_debugger.evaluation import (
     TargetFormError,
     analyzer_platform,
     answers_preview,
+    auto_target,
     breakdown_qna_note,
     build_targets,
     choose_breakdown_target,
@@ -2742,6 +2744,175 @@ def test_preview_both_with_a_bad_target_is_still_a_problem():
 
     assert p.problem is not None
     assert "SSH" in p.problem
+
+
+# --- auto-targeting by OS (issue 51) ----------------------------------------------------
+
+WIN = Target(kind="ssh", name="win", platform="windows")
+MAC = Target(kind="ssh", name="mac", platform="macos")
+ALMA = container("almalinux:9")
+SUSE = Target(kind="ssh", name="sles", platform="suse")
+NOWHERE = Target(kind="ssh", name="unknown")
+EVERY_OS = ("debian", "macos", "rhel", "ubuntu", "windows")
+
+
+def kept(choice, targets):
+    return [targets[i] for i in choice.kept]
+
+
+def test_auto_targets_skip_a_known_mismatch():
+    targets = [WIN, MAC, ALMA]
+
+    choice = auto_target(targets, summarize(REGISTRY).platforms)
+
+    assert kept(choice, targets) == [WIN]
+    assert choice.skipped == (MAC, ALMA)
+    assert not choice.fallback
+    assert "windows" in choice.reason
+    assert "skipping 2 of 3" in choice.reason
+
+
+def test_auto_targets_keep_an_unknown_os():
+    # SSH with no recorded platform and SUSE (the analyzer has none) are never
+    # skipped on a guess.
+    targets = [WIN, NOWHERE, SUSE, MAC]
+
+    choice = auto_target(targets, ("windows",))
+
+    assert kept(choice, targets) == [WIN, NOWHERE, SUSE]
+    assert choice.skipped == (MAC,)
+
+
+def test_auto_targets_keep_everything_when_the_relevance_runs_everywhere():
+    targets = [WIN, MAC, ALMA]
+
+    choice = auto_target(targets, EVERY_OS)
+
+    assert kept(choice, targets) == targets
+    assert choice.skipped == ()
+    assert "every" in choice.reason
+
+
+def test_auto_targets_keep_everything_without_an_os_signal():
+    # A parse error (or session relevance) gives the analyzer no platforms.
+    targets = [WIN, MAC]
+
+    choice = auto_target(targets, ())
+
+    assert kept(choice, targets) == targets
+    assert choice.skipped == ()
+    assert choice.reason == "can't tell which OS it runs on; running all selected"
+
+
+def test_auto_targets_run_all_when_every_target_would_be_skipped():
+    targets = [MAC, ALMA]
+
+    choice = auto_target(targets, ("windows",))
+
+    assert kept(choice, targets) == targets
+    assert choice.skipped == ()
+    assert choice.fallback
+    assert choice.reason == (
+        "windows only, and no selected target is windows; running all 2 anyway"
+    )
+
+
+def test_auto_targets_fallback_with_one_target_runs_it_anyway():
+    choice = auto_target([ALMA], ("debian", "ubuntu"))
+
+    assert choice.fallback
+    assert choice.reason == (
+        "debian / ubuntu only, and no selected target is debian / ubuntu; running it anyway"
+    )
+
+
+def test_targeting_all_is_the_override():
+    targets = [WIN, MAC]
+
+    choice = auto_target(targets, ("windows",), TARGETING_ALL)
+
+    assert kept(choice, targets) == targets
+    assert choice.skipped == ()
+    assert choice.reason == "set to all selected"
+
+
+def test_auto_target_rejects_an_unknown_mode():
+    with pytest.raises(ValueError, match="targeting"):
+        auto_target([WIN], ("windows",), "some")
+
+
+def test_preview_counts_only_what_auto_targeting_keeps():
+    inv = [WIN, MAC, ALMA]
+
+    p = preview(TargetForm(local=False), inventory=inv, platforms=("windows",))
+
+    assert p.systems == 1
+    assert p.text == "1 system"
+    assert p.skipped == 2
+    assert p.sources == (("inventory", 1),)
+    assert "skipping 2 of 3" in p.targeting
+    assert "skipping 2 of 3" in p.detail
+
+
+def test_preview_sources_follow_the_kept_targets():
+    # A ticked SSH host (OS unknown, so kept) alongside two inventory hosts.
+    form = TargetForm(ssh=True, ssh_host="box", inventory_selected=[0, 1])
+
+    p = preview(form, inventory=[WIN, MAC], platforms=("windows",))
+
+    assert p.systems == 2
+    assert p.sources == (("inventory", 1), ("ssh", 1))
+
+
+def test_preview_with_targeting_all_counts_everything():
+    p = preview(TargetForm(), inventory=[WIN, MAC], platforms=("windows",), targeting=TARGETING_ALL)
+
+    assert p.systems == 2
+    assert p.skipped == 0
+    assert p.targeting == "set to all selected"
+    assert "set to all" not in p.detail
+
+
+def test_preview_says_when_auto_falls_back_to_all():
+    p = preview(TargetForm(), inventory=[MAC, ALMA], platforms=("windows",))
+
+    assert p.systems == 2
+    assert p.skipped == 0
+    assert "running all 2" in p.detail
+
+
+def test_preview_ignores_the_arch_of_a_skipped_container():
+    # Skipping goes by the image's OS, so a skipped auto-arch image needs no lookup.
+    form = TargetForm(container=True, inventory_selected=[0])
+
+    p = preview(form, inventory=[WIN], platforms=("windows",))
+
+    assert p.text == "1 system"
+    assert p.exact
+    assert p.unresolved_images == ()
+    assert "not looked up" not in p.detail
+
+
+def test_preview_still_waits_for_the_arch_of_a_kept_container():
+    form = TargetForm(container=True, container_images="almalinux:9, debian:11")
+
+    p = preview(form, inventory=[], platforms=("rhel",))
+
+    assert not p.exact
+    assert p.unresolved_images == ("almalinux:9",)
+
+
+async def test_resolve_container_arches_asks_only_about_the_images_given():
+    images = FakeImages({"debian:11": {"x86_64", "arm64"}, "almalinux:9": {"x86_64"}})
+    form = TargetForm(container=True, container_images="debian:11, almalinux:9")
+
+    resolved = await resolve_container_arches(
+        form, images_factory=lambda: images, only={"almalinux:9"}
+    )
+
+    assert resolved == {"almalinux:9": ["x86_64"]}
+    assert images.asked == ["almalinux:9"]
+    assert await resolve_container_arches(form, images_factory=lambda: images, only=()) == {}
 
 
 # --- the desktop's trust, passwords and Fast Query --------------------------------------

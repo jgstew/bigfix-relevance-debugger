@@ -16,7 +16,7 @@ import logging
 import os
 import sys
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from platform import machine
 from typing import Any, TypeVar
@@ -61,7 +61,11 @@ from bigfix_relevance_debugger.evaluation import (
     ARCHES,
     AUTO_ARCH,
     TALLY_LIMIT,
+    TARGETING_ALL,
+    TARGETING_AUTO,
+    TARGETING_MODES,
     AnswerTally,
+    AutoTargets,
     Cells,
     EvalOptions,
     InventoryLoad,
@@ -73,6 +77,7 @@ from bigfix_relevance_debugger.evaluation import (
     TargetForm,
     TargetPreview,
     asking_trust,
+    auto_target,
     breakdown_qna_note,
     build_targets,
     choose_breakdown_target,
@@ -96,6 +101,7 @@ from bigfix_relevance_debugger.evaluation import (
     results_table_row,
     results_tsv,
     run_breakdown,
+    running_images,
     session_result_to_dict,
     session_row_wanted,
     settle_password,
@@ -452,6 +458,8 @@ class _PageState:
     max_parallel: int = 8
     dialect_mode: str = AUTO
     """The dialect picker: auto, or the override."""
+    targeting: str = TARGETING_AUTO
+    """The targets picker: auto narrows client targets to the relevance's OSes."""
     view: AnalysisView = dataclasses.field(default_factory=lambda: summarize(""))
     task: asyncio.Task[None] | None = None
     results: list[ClientRelevanceResult] = dataclasses.field(default_factory=list)
@@ -563,14 +571,28 @@ async def root() -> None:
         analysis_row = ui.row().classes("items-center gap-2")
         findings_box = ui.column().classes("w-full gap-1")
 
-        with ui.row().classes("w-full items-center gap-2 no-wrap"):
-            dialect_select = (
-                ui.select(_DIALECT_LABELS, value=AUTO, label="Dialect")
-                .bind_value(state, "dialect_mode")
-                .classes("w-32")
-                .mark("dialect")
-            )
-            dialect_reason = ui.label().classes("text-caption opacity-70").mark("dialect-reason")
+        # Each picker keeps its reason beside it; on a narrow window the pairs wrap.
+        with ui.row().classes("w-full items-center gap-x-6 gap-y-1").mark("pickers"):
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                dialect_select = (
+                    ui.select(_DIALECT_LABELS, value=AUTO, label="Dialect")
+                    .bind_value(state, "dialect_mode")
+                    .classes("w-32")
+                    .mark("dialect")
+                )
+                dialect_reason = (
+                    ui.label().classes("text-caption opacity-70").mark("dialect-reason")
+                )
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                targeting_select = (
+                    ui.select(TARGETING_MODES, value=TARGETING_AUTO, label="Targets")
+                    .bind_value(state, "targeting")
+                    .classes("w-32")
+                    .mark("targeting")
+                )
+                targeting_reason = (
+                    ui.label().classes("text-caption opacity-70").mark("targeting-reason")
+                )
 
         with ui.row().classes("items-center gap-2"):
             evaluate_button = ui.button("Evaluate", icon="play_arrow").mark("evaluate")
@@ -882,6 +904,7 @@ async def root() -> None:
     debouncer = Debouncer(DEBOUNCE_S, settle)
     code.on_value_change(lambda _: debouncer.trigger())
     dialect_select.on_value_change(on_dialect_change)
+    targeting_select.on_value_change(lambda _: refresh_targets())
 
     def current_view() -> AnalysisView:
         """The analysis of what the editor shows *now*, not 300 ms ago.
@@ -946,6 +969,8 @@ async def root() -> None:
             discoverable=discoverable(),
             # Only asked when session relevance runs: it reads the config.
             session_servers=expected_session_results() if session else 1,
+            platforms=state.view.platforms,
+            targeting=state.targeting,
         )
 
     def refresh_targets() -> TargetPreview:
@@ -964,6 +989,11 @@ async def root() -> None:
         target_count.classes(
             add="text-negative" if problem else "", remove="" if problem else "text-negative"
         )
+        # Targeting only narrows client relevance, and says nothing until there is text.
+        targeting_select.set_enabled(CLIENT in state.view.run_dialects)
+        mode = "auto" if state.targeting == TARGETING_AUTO else "override"
+        shown = preview.targeting and state.view.text.strip()
+        targeting_reason.set_text(f"{mode}: {preview.targeting}" if shown else "")
         # Not while a lookup is in flight: the debounce would cancel it mid-query,
         # and its worker thread would keep asking the registry regardless.
         if arches_to_look_up(preview) and (arch_task is None or arch_task.done()):
@@ -990,7 +1020,9 @@ async def root() -> None:
 
     async def look_up_arches(images: list[str]) -> None:
         try:
-            found = await resolve_container_arches(state.form, known=state.image_arches)
+            found = await resolve_container_arches(
+                state.form, known=state.image_arches, only=images
+            )
         except Exception as exc:
             # published_arches already falls back to this machine's arch when
             # no engine or registry answers, so this is unexpected; say so.
@@ -1010,7 +1042,7 @@ async def root() -> None:
     # --- running ----------------------------------------------------------------
 
     async def collect(
-        *, client: bool = True, session: bool = False
+        *, client: bool = True, session: bool = False, platforms: Sequence[str] | None = None
     ) -> tuple[list[Target], EvalOptions] | None:
         """The run's targets and options, or None after saying what's wrong.
 
@@ -1018,6 +1050,8 @@ async def root() -> None:
         ``session`` too, having no client targets selected isn't an error: the
         run goes ahead as session relevance only, and says so. A selected
         target with a bad field (an SSH target with no host) still is.
+        ``platforms`` (the analysis's) narrows the targets as the targets
+        picker says (:func:`auto_target`, as the count does); None keeps all.
         """
         try:
             opts = EvalOptions(
@@ -1028,8 +1062,6 @@ async def root() -> None:
             )
             if not client:
                 return [], opts
-            image_arches = await resolve_container_arches(state.form, known=state.image_arches)
-            state.image_arches.update(image_arches)
             refresh_targets()
             # Wait for the inventory only when the run needs it; the target
             # count applies the same rule.
@@ -1040,7 +1072,7 @@ async def root() -> None:
                 await asyncio.shield(inventory_task)
                 progress_label.set_text("")
             try:
-                targets = build_targets(state.form, inventory.targets, image_arches)
+                targets = build_targets(state.form, inventory.targets, state.image_arches)
             except NoTargetsError as exc:
                 problem, targets = exc, []
                 # Client-only relevance and no client target configured at all:
@@ -1050,7 +1082,7 @@ async def root() -> None:
                 ):
                     where = await discover_now()
                     try:
-                        targets = build_targets(state.form, inventory.targets, image_arches)
+                        targets = build_targets(state.form, inventory.targets, state.image_arches)
                     except NoTargetsError:
                         problem = NoTargetsError(
                             f"Pick at least one target: auto-discovery found none to add to {where}."
@@ -1059,11 +1091,35 @@ async def root() -> None:
                     if not session:
                         raise problem from None
                     ui.notify(f"{problem} Running session relevance only.", type="info")
+            auto = narrow(targets, platforms)
+            # Look up auto arches only for the containers that run: skipping
+            # goes by the image's OS, so a skipped image's arch doesn't matter.
+            running = running_images(targets[i] for i in auto.kept)
+            found = await resolve_container_arches(
+                state.form, known=state.image_arches, only=running
+            )
+            if found.keys() - state.image_arches.keys():
+                state.image_arches.update(found)
+                refresh_targets()
+                # An image's arches can add targets; which images run can't change.
+                targets = build_targets(state.form, inventory.targets, state.image_arches)
+                auto = narrow(targets, platforms)
+            if auto.skipped:
+                activity.push(f"auto-targeting: {auto.reason}")
+            elif auto.fallback:
+                ui.notify(f"Auto-targeting: {auto.reason}.", type="info")
+            targets = [targets[i] for i in auto.kept]
         except ValueError as exc:
             ui.notify(str(exc), type="warning")
             side_panel.show()  # targets and options both live there
             return None
         return targets, opts
+
+    def narrow(targets: list[Target], platforms: Sequence[str] | None) -> AutoTargets:
+        """Auto-targeting for a run; ``platforms=None`` (Breakdown) keeps every target."""
+        if platforms is None:
+            return auto_target(targets, (), TARGETING_ALL)
+        return auto_target(targets, platforms, state.targeting)
 
     # --- certificates, passwords and Fast Query ---------------------------------
 
@@ -1283,6 +1339,7 @@ async def root() -> None:
         text = view.text
         client = CLIENT in view.run_dialects
         session = SESSION in view.run_dialects
+        platforms = view.platforms
 
         async def job() -> None:
             # Queries started below (and the tasks they start) ask this page's dialog.
@@ -1290,7 +1347,7 @@ async def root() -> None:
                 await run(client=client, session=session)
 
         async def run(*, client: bool, session: bool) -> None:
-            collected = await collect(client=client, session=session)
+            collected = await collect(client=client, session=session, platforms=platforms)
             if collected is None:
                 return
             targets, opts = collected
