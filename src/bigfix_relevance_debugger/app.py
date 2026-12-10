@@ -323,7 +323,8 @@ _RESULTS_HEADER_SLOT = r"""
 
 # Answers come from the endpoint: interpolate ({{ }}), never v-html.
 # The copy button writes in the click itself (WebKit allows no later write);
-# templates only see a few globals, so it reaches the window as the event's view.
+# templates only see a few globals (not navigator or Promise), so it reaches
+# the window as the event's view.
 _RESULTS_BODY_SLOT = r"""
 <q-tr :props="props" :class="props.row.ok ? '' : 'text-negative'">
   <q-td auto-width>
@@ -345,7 +346,7 @@ _RESULTS_BODY_SLOT = r"""
 <q-tr v-show="props.expand" :props="props">
   <q-td colspan="100%">
     <q-btn class="float-right" size="sm" flat round dense icon="content_copy"
-           @click="(e) => Promise.resolve()
+           @click="(e) => e.view.Promise.resolve()
              .then(() => e.view.navigator.clipboard.writeText(props.row.copy))
              .then(() => $q.notify({message: 'Copied', timeout: 1000}))
              .catch((err) => $q.notify({type: 'negative', message: 'Copy failed: ' + err.message}))">

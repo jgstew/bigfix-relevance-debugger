@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -2035,6 +2036,9 @@ def test_an_expanded_row_copies_in_the_click_itself():
     assert "navigator.clipboard.writeText(props.row.copy)" in slot
     assert "Copy failed" in slot
     assert 'v-if="props.row.copy"' not in slot
+    # Vue templates see only a few globals; Promise and navigator aren't among
+    # them, so they come from the click event's window (a real run threw).
+    assert re.search(r"(?<!view\.)\b(Promise|navigator)\.", slot) is None
 
 
 def zoom_style(user) -> str | None:
