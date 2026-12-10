@@ -22,6 +22,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Collection,
     Iterable,
     Iterator,
     Mapping,
@@ -421,8 +422,12 @@ async def resolve_container_arches(
     *,
     images_factory: Callable[[], ImageSource | None] | None = None,
     known: Mapping[str, Sequence[str]] | None = None,
+    only: Collection[str] | None = None,
 ) -> dict[str, list[str]]:
     """Look up the ``auto`` arch for each container image; {} when not needed.
+
+    ``only`` limits it to those images, e.g. the ones auto-targeting keeps
+    (:func:`running_images`).
 
     Asks the container engine (and through it the registry) in a worker
     thread, since both block, and only about images missing from ``known``
@@ -432,7 +437,7 @@ async def resolve_container_arches(
     if not form.container or AUTO_ARCH not in form.container_arches:
         return {}
     known = known or {}
-    wanted = _images(form)
+    wanted = [image for image in _images(form) if only is None or image in only]
     missing = [image for image in wanted if image not in known]
 
     def lookup() -> dict[str, list[str]]:
@@ -441,6 +446,11 @@ async def resolve_container_arches(
 
     found = await asyncio.to_thread(lookup) if missing else {}
     return {image: list(known[image]) if image in known else found[image] for image in wanted}
+
+
+def running_images(targets: Iterable[Target]) -> set[str]:
+    """The container images among ``targets``, e.g. the ones a run keeps."""
+    return {t.image for t in targets if t.kind == "container" and t.image}
 
 
 @dataclass(frozen=True)
@@ -617,10 +627,12 @@ def preview_targets(
             systems=0, problem=str(exc), session=session, session_servers=session_servers
         )
 
+    auto = auto_target(targets, platforms, targeting)
     unresolved: tuple[str, ...] = ()
     if form.container and AUTO_ARCH in form.container_arches:
-        unresolved = tuple(i for i in _images(form) if i not in image_arches)
-    auto = auto_target(targets, platforms, targeting)
+        # Skipping goes by the image's OS, so a skipped image's arch doesn't matter.
+        running = running_images([targets[i] for i in auto.kept])
+        unresolved = tuple(i for i in _images(form) if i not in image_arches and i in running)
     # build_targets puts the inventory hosts last.
     first_inventory = len(targets) - len(inventory_indexes(form, inventory))
     from_inventory = sum(1 for i in auto.kept if i >= first_inventory)

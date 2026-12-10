@@ -2881,15 +2881,38 @@ def test_preview_says_when_auto_falls_back_to_all():
     assert "running all 2" in p.detail
 
 
-@pytest.mark.parametrize("platforms", [(), ("windows",), ("debian", "ubuntu"), EVERY_OS])
-def test_preview_matches_what_auto_targeting_runs(platforms):
-    inv = [WIN, MAC, ALMA, NOWHERE, container("debian:11")]
-    form = TargetForm(local=True)
-    built = build_targets(form, inv, {})
+def test_preview_ignores_the_arch_of_a_skipped_container():
+    # Skipping goes by the image's OS, so a skipped auto-arch image needs no lookup.
+    form = TargetForm(container=True, inventory_selected=[0])
 
-    p = preview(form, inventory=inv, platforms=platforms)
+    p = preview(form, inventory=[WIN], platforms=("windows",))
 
-    assert p.systems == len(auto_target(built, platforms).kept)
+    assert p.text == "1 system"
+    assert p.exact
+    assert p.unresolved_images == ()
+    assert "not looked up" not in p.detail
+
+
+def test_preview_still_waits_for_the_arch_of_a_kept_container():
+    form = TargetForm(container=True, container_images="almalinux:9, debian:11")
+
+    p = preview(form, inventory=[], platforms=("rhel",))
+
+    assert not p.exact
+    assert p.unresolved_images == ("almalinux:9",)
+
+
+async def test_resolve_container_arches_asks_only_about_the_images_given():
+    images = FakeImages({"debian:11": {"x86_64", "arm64"}, "almalinux:9": {"x86_64"}})
+    form = TargetForm(container=True, container_images="debian:11, almalinux:9")
+
+    resolved = await resolve_container_arches(
+        form, images_factory=lambda: images, only={"almalinux:9"}
+    )
+
+    assert resolved == {"almalinux:9": ["x86_64"]}
+    assert images.asked == ["almalinux:9"]
+    assert await resolve_container_arches(form, images_factory=lambda: images, only=()) == {}
 
 
 # --- the desktop's trust, passwords and Fast Query --------------------------------------

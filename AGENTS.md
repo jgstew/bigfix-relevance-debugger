@@ -153,7 +153,9 @@ Windows; Linux containers use the host's architecture). Its smoke steps copy
   skipped all of them run (`fallback`). `preview_targets` and `collect()`
   both apply it, so the count can't drift from the run; "All selected" is
   the override. Breakdown doesn't use it: `choose_breakdown_target`
-  already ranks by OS.
+  already ranks by OS. Skipping goes by the image's OS, not its arch, so
+  `auto`-arch lookups ask only about the images that run
+  (`resolve_container_arches(..., only=running_images(kept))`).
 - **Session relevance connects with `bigfix-remote-session-relevance`'s own
   lookup** (`load_config`: its TOML file, else the `BES_*` env vars and
   `~/.besapi.conf`, plus a root server's own credentials). Don't add a

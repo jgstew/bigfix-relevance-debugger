@@ -61,9 +61,11 @@ from bigfix_relevance_debugger.evaluation import (
     ARCHES,
     AUTO_ARCH,
     TALLY_LIMIT,
+    TARGETING_ALL,
     TARGETING_AUTO,
     TARGETING_MODES,
     AnswerTally,
+    AutoTargets,
     Cells,
     EvalOptions,
     InventoryLoad,
@@ -99,6 +101,7 @@ from bigfix_relevance_debugger.evaluation import (
     results_table_row,
     results_tsv,
     run_breakdown,
+    running_images,
     session_result_to_dict,
     session_row_wanted,
     settle_password,
@@ -1017,7 +1020,9 @@ async def root() -> None:
 
     async def look_up_arches(images: list[str]) -> None:
         try:
-            found = await resolve_container_arches(state.form, known=state.image_arches)
+            found = await resolve_container_arches(
+                state.form, known=state.image_arches, only=images
+            )
         except Exception as exc:
             # published_arches already falls back to this machine's arch when
             # no engine or registry answers, so this is unexpected; say so.
@@ -1057,8 +1062,6 @@ async def root() -> None:
             )
             if not client:
                 return [], opts
-            image_arches = await resolve_container_arches(state.form, known=state.image_arches)
-            state.image_arches.update(image_arches)
             refresh_targets()
             # Wait for the inventory only when the run needs it; the target
             # count applies the same rule.
@@ -1069,7 +1072,7 @@ async def root() -> None:
                 await asyncio.shield(inventory_task)
                 progress_label.set_text("")
             try:
-                targets = build_targets(state.form, inventory.targets, image_arches)
+                targets = build_targets(state.form, inventory.targets, state.image_arches)
             except NoTargetsError as exc:
                 problem, targets = exc, []
                 # Client-only relevance and no client target configured at all:
@@ -1079,7 +1082,7 @@ async def root() -> None:
                 ):
                     where = await discover_now()
                     try:
-                        targets = build_targets(state.form, inventory.targets, image_arches)
+                        targets = build_targets(state.form, inventory.targets, state.image_arches)
                     except NoTargetsError:
                         problem = NoTargetsError(
                             f"Pick at least one target: auto-discovery found none to add to {where}."
@@ -1088,18 +1091,35 @@ async def root() -> None:
                     if not session:
                         raise problem from None
                     ui.notify(f"{problem} Running session relevance only.", type="info")
-            if targets and platforms is not None:
-                auto = auto_target(targets, platforms, state.targeting)
-                if auto.skipped:
-                    activity.push(f"auto-targeting: {auto.reason}")
-                elif auto.fallback:
-                    ui.notify(f"Auto-targeting: {auto.reason}.", type="info")
-                targets = [targets[i] for i in auto.kept]
+            auto = narrow(targets, platforms)
+            # Look up auto arches only for the containers that run: skipping
+            # goes by the image's OS, so a skipped image's arch doesn't matter.
+            running = running_images(targets[i] for i in auto.kept)
+            found = await resolve_container_arches(
+                state.form, known=state.image_arches, only=running
+            )
+            if found.keys() - state.image_arches.keys():
+                state.image_arches.update(found)
+                refresh_targets()
+                # An image's arches can add targets; which images run can't change.
+                targets = build_targets(state.form, inventory.targets, state.image_arches)
+                auto = narrow(targets, platforms)
+            if auto.skipped:
+                activity.push(f"auto-targeting: {auto.reason}")
+            elif auto.fallback:
+                ui.notify(f"Auto-targeting: {auto.reason}.", type="info")
+            targets = [targets[i] for i in auto.kept]
         except ValueError as exc:
             ui.notify(str(exc), type="warning")
             side_panel.show()  # targets and options both live there
             return None
         return targets, opts
+
+    def narrow(targets: list[Target], platforms: Sequence[str] | None) -> AutoTargets:
+        """Auto-targeting for a run; ``platforms=None`` (Breakdown) keeps every target."""
+        if platforms is None:
+            return auto_target(targets, (), TARGETING_ALL)
+        return auto_target(targets, platforms, state.targeting)
 
     # --- certificates, passwords and Fast Query ---------------------------------
 
