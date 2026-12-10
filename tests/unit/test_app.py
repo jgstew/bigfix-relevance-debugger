@@ -3722,3 +3722,109 @@ async def test_a_saas_password_is_kept_in_memory_with_no_save_box(user, monkeypa
     user.find(marker="password-input").type("s3cret")
     user.find(marker="password-sign-in").click()
     assert provided == [("prod", "s3cret", False)]
+
+
+# --- auto-targeting by OS (issue 51) ---------------------------------------------------------
+
+WIN_HOST = Target(kind="ssh", name="win-box", platform="windows")
+MAC_HOST = Target(kind="ssh", name="mac-box", platform="macos")
+REGISTRY_TEXT = 'exists keys "HKLM\\Software" of registry'
+
+
+def targeting_reason(user) -> str:
+    return hidden_element(user, "targeting-reason").text
+
+
+def recording_stream(seen: list[list[str]]):
+    async def fake_stream(text, targets, opts, **upstream):
+        seen.append([t.name for t in targets])
+        for t in targets:
+            yield ClientRelevanceResult(host=t.name, transport="ssh", client_relevance=text)
+
+    return fake_stream
+
+
+async def test_auto_targeting_skips_hosts_on_another_os(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, REGISTRY_TEXT)
+
+        [picker] = user.find(marker="targeting").elements
+        assert picker.value == "auto"
+        assert "windows only" in targeting_reason(user)
+        assert "skipping 1 of 2" in targeting_reason(user)
+        await count_reads(user, "1 system")
+
+        user.find(marker="evaluate").click()
+        await user.should_see("1 / 1")
+        assert seen == [["win-box"]]
+
+
+async def test_targeting_all_runs_every_selected_host(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, REGISTRY_TEXT)
+        [picker] = user.find(marker="targeting").elements
+
+        picker.set_value("all")
+
+        assert "set to all selected" in targeting_reason(user)
+        await count_reads(user, "2 systems")
+        user.find(marker="evaluate").click()
+        await user.should_see("2 / 2")
+        assert seen == [["win-box", "mac-box"]]
+
+
+async def test_auto_targeting_follows_the_text_at_the_click(monkeypatch, tmp_path):
+    # Typed then clicked within the debounce: the run uses the text as it is now.
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, "name of operating system")
+        await count_reads(user, "2 systems")
+
+        editor(user).set_value(REGISTRY_TEXT)
+        user.find(marker="evaluate").click()
+
+        await user.should_see("1 / 1")
+        assert seen == [["win-box"]]
+
+
+async def test_auto_targeting_runs_all_when_none_fit_and_says_so(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [MAC_HOST])
+    seen: list[list[str]] = []
+    monkeypatch.setattr(app_module, "stream_results", recording_stream(seen))
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await set_text(user, REGISTRY_TEXT)
+
+        assert "running all 1" in targeting_reason(user)
+        user.find(marker="evaluate").click()
+
+        await notified(user, "no selected target is")
+        await user.should_see("1 / 1")
+        assert seen == [["mac-box"]]
+
+
+async def test_targeting_reason_is_empty_for_session_only(user):
+    await user.open("/")
+
+    await set_text(user, "names of bes computers")
+
+    assert targeting_reason(user) == ""

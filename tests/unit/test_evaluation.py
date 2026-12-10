@@ -35,6 +35,7 @@ from bigfix_relevance_debugger.evaluation import (
     SESSION_CONNECT_TIMEOUT_S,
     SESSION_HOST_UNKNOWN,
     TALLY_LIMIT,
+    TARGETING_ALL,
     AnswerTally,
     EvalOptions,
     LevelResult,
@@ -48,6 +49,7 @@ from bigfix_relevance_debugger.evaluation import (
     TargetFormError,
     analyzer_platform,
     answers_preview,
+    auto_target,
     breakdown_qna_note,
     build_targets,
     choose_breakdown_target,
@@ -2742,6 +2744,143 @@ def test_preview_both_with_a_bad_target_is_still_a_problem():
 
     assert p.problem is not None
     assert "SSH" in p.problem
+
+
+# --- auto-targeting by OS (issue 51) ----------------------------------------------------
+
+WIN = Target(kind="ssh", name="win", platform="windows")
+MAC = Target(kind="ssh", name="mac", platform="macos")
+ALMA = container("almalinux:9")
+SUSE = Target(kind="ssh", name="sles", platform="suse")
+NOWHERE = Target(kind="ssh", name="unknown")
+EVERY_OS = ("debian", "macos", "rhel", "ubuntu", "windows")
+
+
+def kept(choice, targets):
+    return [targets[i] for i in choice.kept]
+
+
+def test_auto_targets_skip_a_known_mismatch():
+    targets = [WIN, MAC, ALMA]
+
+    choice = auto_target(targets, summarize(REGISTRY).platforms)
+
+    assert kept(choice, targets) == [WIN]
+    assert choice.skipped == (MAC, ALMA)
+    assert not choice.fallback
+    assert "windows" in choice.reason
+    assert "skipping 2 of 3" in choice.reason
+
+
+def test_auto_targets_keep_an_unknown_os():
+    # SSH with no recorded platform and SUSE (the analyzer has none) are never
+    # skipped on a guess.
+    targets = [WIN, NOWHERE, SUSE, MAC]
+
+    choice = auto_target(targets, ("windows",))
+
+    assert kept(choice, targets) == [WIN, NOWHERE, SUSE]
+    assert choice.skipped == (MAC,)
+
+
+def test_auto_targets_keep_everything_when_the_relevance_runs_everywhere():
+    targets = [WIN, MAC, ALMA]
+
+    choice = auto_target(targets, EVERY_OS)
+
+    assert kept(choice, targets) == targets
+    assert choice.skipped == ()
+    assert "every" in choice.reason
+
+
+def test_auto_targets_keep_everything_without_an_os_signal():
+    # A parse error (or session relevance) gives the analyzer no platforms.
+    targets = [WIN, MAC]
+
+    choice = auto_target(targets, ())
+
+    assert kept(choice, targets) == targets
+    assert choice.skipped == ()
+    assert "no OS" in choice.reason
+
+
+def test_auto_targets_run_all_when_every_target_would_be_skipped():
+    targets = [MAC, ALMA]
+
+    choice = auto_target(targets, ("windows",))
+
+    assert kept(choice, targets) == targets
+    assert choice.skipped == ()
+    assert choice.fallback
+    assert "no selected target" in choice.reason
+    assert "running all 2" in choice.reason
+
+
+def test_targeting_all_is_the_override():
+    targets = [WIN, MAC]
+
+    choice = auto_target(targets, ("windows",), TARGETING_ALL)
+
+    assert kept(choice, targets) == targets
+    assert choice.skipped == ()
+    assert choice.reason == "set to all selected"
+
+
+def test_auto_target_rejects_an_unknown_mode():
+    with pytest.raises(ValueError, match="targeting"):
+        auto_target([WIN], ("windows",), "some")
+
+
+def test_preview_counts_only_what_auto_targeting_keeps():
+    inv = [WIN, MAC, ALMA]
+
+    p = preview(TargetForm(local=False), inventory=inv, platforms=("windows",))
+
+    assert p.systems == 1
+    assert p.text == "1 system"
+    assert p.skipped == 2
+    assert p.sources == (("inventory", 1),)
+    assert "skipping 2 of 3" in p.targeting
+    assert "skipping 2 of 3" in p.detail
+
+
+def test_preview_sources_follow_the_kept_targets():
+    # Local is this machine (macOS on the dev box, unknown elsewhere); an SSH
+    # Windows host is ticked alongside two inventory hosts.
+    form = TargetForm(ssh=True, ssh_host="box", inventory_selected=[0, 1])
+
+    p = preview(form, inventory=[WIN, MAC], platforms=("windows",))
+
+    assert p.systems == 2
+    assert p.sources == (("inventory", 1), ("ssh", 1))
+
+
+def test_preview_with_targeting_all_counts_everything():
+    p = preview(TargetForm(), inventory=[WIN, MAC], platforms=("windows",), targeting=TARGETING_ALL)
+
+    assert p.systems == 2
+    assert p.skipped == 0
+    assert p.targeting == "set to all selected"
+    assert "set to all" not in p.detail
+
+
+def test_preview_says_when_auto_falls_back_to_all():
+    p = preview(TargetForm(), inventory=[MAC, ALMA], platforms=("windows",))
+
+    assert p.systems == 2
+    assert p.skipped == 0
+    assert "running all 2" in p.detail
+
+
+@pytest.mark.parametrize("platforms", [(), ("windows",), ("debian", "ubuntu"), EVERY_OS])
+def test_preview_matches_what_auto_targeting_runs(platforms):
+    inv = [WIN, MAC, ALMA, NOWHERE, container("debian:11")]
+    form = TargetForm(local=True)
+    built = build_targets(form, inv, {})
+
+    p = preview(form, inventory=inv, platforms=platforms)
+
+    assert p.systems == len(auto_target(built, platforms).kept)
 
 
 # --- the desktop's trust, passwords and Fast Query --------------------------------------

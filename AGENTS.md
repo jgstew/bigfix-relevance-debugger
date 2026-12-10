@@ -145,6 +145,15 @@ Windows; Linux containers use the host's architecture). Its smoke steps copy
 - **Dialect decides what Evaluate runs.** `analysis.summarize(text, mode)`
   sets `run_dialects` (session first) from the analyzer's `dialect_fit`
   or the picker's override. Session results always sort first.
+- **OS decides which client targets run** (issue 51). The Targets picker
+  defaults to auto: `evaluation.auto_target(targets, view.platforms, mode)`
+  skips a selected target only when its OS (`analyzer_platform`) is known
+  and not among the analyzer's `platforms`. An unknown OS is kept, no
+  platforms (a parse error) skips nothing, and when every target would be
+  skipped all of them run (`fallback`). `preview_targets` and `collect()`
+  both apply it, so the count can't drift from the run; "All selected" is
+  the override. Breakdown doesn't use it: `choose_breakdown_target`
+  already ranks by OS.
 - **Session relevance connects with `bigfix-remote-session-relevance`'s own
   lookup** (`load_config`: its TOML file, else the `BES_*` env vars and
   `~/.besapi.conf`, plus a root server's own credentials). Don't add a

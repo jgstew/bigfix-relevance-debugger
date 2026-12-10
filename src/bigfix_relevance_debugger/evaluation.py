@@ -22,6 +22,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -277,6 +278,78 @@ def analyzer_platform(target: Target) -> str | None:
     return _ANALYZER_PLATFORMS.get(platform) if platform is not None else None
 
 
+EVERY_ANALYZER_PLATFORM = frozenset(_ANALYZER_PLATFORMS.values())
+"""Every client platform the analyzer and the library both know."""
+
+
+# --- auto-targeting by OS -------------------------------------------------------------
+
+TARGETING_AUTO = "auto"
+TARGETING_ALL = "all"
+TARGETING_MODES = {TARGETING_AUTO: "Auto", TARGETING_ALL: "All selected"}
+"""The targets picker: auto narrows to the OSes the relevance runs on; all doesn't."""
+
+
+@dataclass(frozen=True)
+class AutoTargets:
+    """Which of the selected client targets a run uses, and why."""
+
+    kept: tuple[int, ...]
+    """Indexes into the targets given, in order."""
+    skipped: tuple[Target, ...]
+    reason: str
+    """User-facing, e.g. ``"windows only; skipping 2 of 3 (macos, rhel)"``."""
+    fallback: bool = False
+    """Auto would have skipped every target, so all of them run."""
+
+
+def _os_names(platforms: Iterable[str]) -> str:
+    return " / ".join(sorted(set(platforms)))
+
+
+def auto_target(
+    targets: Sequence[Target], platforms: Sequence[str], mode: str = TARGETING_AUTO
+) -> AutoTargets:
+    """Narrow ``targets`` to the OSes the analyzer says the relevance runs on.
+
+    ``platforms`` is :attr:`AnalysisView.platforms`. Only a target whose OS is
+    known and not among them is skipped: an unknown OS (an SSH host with no
+    recorded platform, Fast Query, SUSE) is kept. No platforms at all (a
+    parse error) is no signal, so nothing is skipped; and when every target
+    would be, all of them run instead (``fallback``). ``mode`` is the picker:
+    ``"all"`` keeps everything.
+    """
+    if mode not in TARGETING_MODES:
+        raise ValueError(f"unknown targeting mode {mode!r}")
+    every = tuple(range(len(targets)))
+    if mode == TARGETING_ALL:
+        return AutoTargets(every, (), "set to all selected")
+    wanted = set(platforms)
+    if not wanted:
+        return AutoTargets(every, (), "no OS signal from the analyzer; running all selected")
+    if wanted >= EVERY_ANALYZER_PLATFORM:
+        return AutoTargets(every, (), "runs on every OS; running all selected")
+
+    def fits(target: Target) -> bool:
+        platform = analyzer_platform(target)
+        return platform is None or platform in wanted
+
+    kept = tuple(i for i in every if fits(targets[i]))
+    only = f"{_os_names(wanted)} only"
+    if not kept:
+        return AutoTargets(
+            every,
+            (),
+            f"{only}, but no selected target is; running all {len(targets)}",
+            fallback=True,
+        )
+    skipped = tuple(t for i, t in enumerate(targets) if i not in kept)
+    if not skipped:
+        return AutoTargets(kept, (), f"{only}; every selected target fits or its OS is unknown")
+    oses = _os_names(analyzer_platform(t) or "?" for t in skipped)
+    return AutoTargets(kept, skipped, f"{only}; skipping {len(skipped)} of {len(targets)} ({oses})")
+
+
 def _native_container(target: Target, arch: str) -> bool:
     # An unset container arch runs as x86_64, the library's default.
     return target.kind == "container" and normalize_arch(target.arch or "x86_64") == arch
@@ -319,7 +392,7 @@ def choose_breakdown_target(analysis: AnalysisView, targets: Sequence[Target]) -
 
     _, best = min(enumerate(targets), key=rank)
     platform = analyzer_platform(best)
-    portable = wanted >= {"debian", "macos", "rhel", "ubuntu", "windows"}
+    portable = wanted >= EVERY_ANALYZER_PLATFORM
     if platform is not None and platform in wanted:
         why = f"its platform ({platform}) supports this expression"
         if portable:
@@ -442,6 +515,11 @@ class TargetPreview:
     """Session results the run yields: one per configured deployment."""
     discovers: bool = False
     """No client target is configured, so Evaluate runs auto-discovery first."""
+    skipped: int = 0
+    """Selected client targets auto-targeting leaves out (:func:`auto_target`)."""
+    targeting: str = ""
+    """Why the client targets are what they are (:attr:`AutoTargets.reason`)."""
+    targeting_fallback: bool = False
 
     @property
     def session_text(self) -> str:
@@ -483,6 +561,8 @@ class TargetPreview:
             parts.append(f"{self.runs} runs: some hosts list several qna versions")
         if self.unresolved_images:
             parts.append(f"arches of {', '.join(self.unresolved_images)} not looked up yet")
+        if self.skipped or self.targeting_fallback:
+            parts.append(f"auto-targeting: {self.targeting}")
         if self.session:
             on = "the " if self.session_servers == 1 else ""
             parts.append(f"session relevance on {on}{self.session_text}")
@@ -500,6 +580,8 @@ def preview_targets(
     session: bool = False,
     session_servers: int = 1,
     discoverable: bool = False,
+    platforms: Sequence[str] = (),
+    targeting: str = TARGETING_AUTO,
 ) -> TargetPreview:
     """What Evaluate would target right now, by its own rules.
 
@@ -508,7 +590,8 @@ def preview_targets(
     ``session``, having none selected isn't a problem either (the run goes
     ahead as session only), but a selected target with a bad field still is.
     ``session_servers`` is ``expected_session_results()``, as progress uses.
-    ``discoverable`` is as for :func:`needs_discovery`.
+    ``discoverable`` is as for :func:`needs_discovery`. ``platforms`` and
+    ``targeting`` narrow the targets as :func:`auto_target`, as the run does.
     """
     if not client:
         return TargetPreview(systems=0, session=session, session_servers=session_servers)
@@ -532,21 +615,27 @@ def preview_targets(
     unresolved: tuple[str, ...] = ()
     if form.container and AUTO_ARCH in form.container_arches:
         unresolved = tuple(i for i in _images(form) if i not in image_arches)
+    auto = auto_target(targets, platforms, targeting)
     # build_targets puts the inventory hosts last.
-    from_inventory = len(inventory_indexes(form, inventory))
-    explicit = targets[: len(targets) - from_inventory]
+    first_inventory = len(targets) - len(inventory_indexes(form, inventory))
+    from_inventory = sum(1 for i in auto.kept if i >= first_inventory)
+    explicit = [targets[i] for i in auto.kept if i < first_inventory]
     sources = [("inventory", from_inventory)] + [
         (kind, sum(1 for t in explicit if t.kind == kind))
         for kind in ("local", "container", "ssh", "fastquery")
     ]
+    kept = [targets[i] for i in auto.kept]
     return TargetPreview(
-        systems=len(targets),
+        systems=len(kept),
         exact=not unresolved,
-        runs=count_work(targets, qna_spec),
+        runs=count_work(kept, qna_spec),
         sources=tuple((name, n) for name, n in sources if n),
         unresolved_images=unresolved,
         session=session,
         session_servers=session_servers,
+        skipped=len(auto.skipped),
+        targeting=auto.reason,
+        targeting_fallback=auto.fallback,
     )
 
 
