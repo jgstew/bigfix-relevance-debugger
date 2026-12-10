@@ -3814,17 +3814,40 @@ async def test_auto_targeting_runs_all_when_none_fit_and_says_so(monkeypatch, tm
         await user.should_see(marker="inventory")
         await set_text(user, REGISTRY_TEXT)
 
-        assert "running all 1" in targeting_reason(user)
+        assert "running it anyway" in targeting_reason(user)
         user.find(marker="evaluate").click()
 
-        await notified(user, "no selected target is")
+        await notified(user, "no selected target is windows")
         await user.should_see("1 / 1")
         assert seen == [["mac-box"]]
 
 
-async def test_targeting_reason_is_empty_for_session_only(user):
+async def test_targeting_is_off_for_session_only(user):
     await user.open("/")
+    [picker] = user.find(marker="targeting").elements
 
     await set_text(user, "names of bes computers")
 
     assert targeting_reason(user) == ""
+    assert not picker.enabled
+    await set_text(user, "name of operating system")
+    assert picker.enabled
+
+
+async def test_targeting_reason_is_empty_until_there_is_text(monkeypatch, tmp_path):
+    await inventory_page(monkeypatch, tmp_path, [WIN_HOST, MAC_HOST])
+
+    async with user_simulation(root=app_module.root) as user:
+        await user.open("/")
+        await user.should_see(marker="inventory")
+        await count_reads(user, "2 systems")
+
+        assert targeting_reason(user) == ""
+
+
+async def test_targets_picker_shares_the_dialect_row(user):
+    await user.open("/")
+
+    [row] = user.find(marker="pickers").elements
+
+    assert {"dialect", "targeting"} <= {m for e in row.descendants() for m in e._markers}

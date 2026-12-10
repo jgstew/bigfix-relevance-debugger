@@ -131,6 +131,25 @@ Pick **Client**, **Session** or **Both** in the picker to override it. A
 session-only run doesn't need any targets selected. **Breakdown** runs client
 relevance only for now.
 
+### Which targets client relevance runs on
+
+The **Targets** picker beside it defaults to **Auto**: client relevance skips
+the selected targets whose OS the analyzer says it can't run on, e.g.
+`auto: windows only; skipping 11 of 15 (debian / macos / rhel / ubuntu)` for
+`exists keys "HKLM\Software" of registry`. The header's target count shows
+what will actually run.
+
+- A target whose OS isn't known before connecting is kept: an SSH host with
+  no recorded platform, Fast Query, the online evaluator, and SUSE.
+- Nothing is skipped when the analyzer can't tell (the text doesn't parse) or
+  the relevance runs on every OS.
+- If every selected target would be skipped, all of them run, and the page
+  says so.
+
+Evaluate decides from the text as it is when you click. Pick **All selected**
+to run on everything selected regardless. The picker is off for session-only
+relevance.
+
 ### Connecting to your BigFix servers
 
 Session relevance uses `bigfix-remote-session-relevance`'s own connection

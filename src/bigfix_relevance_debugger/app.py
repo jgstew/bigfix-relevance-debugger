@@ -568,25 +568,28 @@ async def root() -> None:
         analysis_row = ui.row().classes("items-center gap-2")
         findings_box = ui.column().classes("w-full gap-1")
 
-        with ui.row().classes("w-full items-center gap-2 no-wrap"):
-            dialect_select = (
-                ui.select(_DIALECT_LABELS, value=AUTO, label="Dialect")
-                .bind_value(state, "dialect_mode")
-                .classes("w-32")
-                .mark("dialect")
-            )
-            dialect_reason = ui.label().classes("text-caption opacity-70").mark("dialect-reason")
-
-        with ui.row().classes("w-full items-center gap-2 no-wrap"):
-            targeting_select = (
-                ui.select(TARGETING_MODES, value=TARGETING_AUTO, label="Targets")
-                .bind_value(state, "targeting")
-                .classes("w-32")
-                .mark("targeting")
-            )
-            targeting_reason = (
-                ui.label().classes("text-caption opacity-70").mark("targeting-reason")
-            )
+        # Each picker keeps its reason beside it; on a narrow window the pairs wrap.
+        with ui.row().classes("w-full items-center gap-x-6 gap-y-1").mark("pickers"):
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                dialect_select = (
+                    ui.select(_DIALECT_LABELS, value=AUTO, label="Dialect")
+                    .bind_value(state, "dialect_mode")
+                    .classes("w-32")
+                    .mark("dialect")
+                )
+                dialect_reason = (
+                    ui.label().classes("text-caption opacity-70").mark("dialect-reason")
+                )
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                targeting_select = (
+                    ui.select(TARGETING_MODES, value=TARGETING_AUTO, label="Targets")
+                    .bind_value(state, "targeting")
+                    .classes("w-32")
+                    .mark("targeting")
+                )
+                targeting_reason = (
+                    ui.label().classes("text-caption opacity-70").mark("targeting-reason")
+                )
 
         with ui.row().classes("items-center gap-2"):
             evaluate_button = ui.button("Evaluate", icon="play_arrow").mark("evaluate")
@@ -983,8 +986,11 @@ async def root() -> None:
         target_count.classes(
             add="text-negative" if problem else "", remove="" if problem else "text-negative"
         )
+        # Targeting only narrows client relevance, and says nothing until there is text.
+        targeting_select.set_enabled(CLIENT in state.view.run_dialects)
         mode = "auto" if state.targeting == TARGETING_AUTO else "override"
-        targeting_reason.set_text(f"{mode}: {preview.targeting}" if preview.targeting else "")
+        shown = preview.targeting and state.view.text.strip()
+        targeting_reason.set_text(f"{mode}: {preview.targeting}" if shown else "")
         # Not while a lookup is in flight: the debounce would cancel it mid-query,
         # and its worker thread would keep asking the registry regardless.
         if arches_to_look_up(preview) and (arch_task is None or arch_task.done()):

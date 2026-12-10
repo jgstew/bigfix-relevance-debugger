@@ -326,7 +326,7 @@ def auto_target(
         return AutoTargets(every, (), "set to all selected")
     wanted = set(platforms)
     if not wanted:
-        return AutoTargets(every, (), "no OS signal from the analyzer; running all selected")
+        return AutoTargets(every, (), "can't tell which OS it runs on; running all selected")
     if wanted >= EVERY_ANALYZER_PLATFORM:
         return AutoTargets(every, (), "runs on every OS; running all selected")
 
@@ -335,18 +335,22 @@ def auto_target(
         return platform is None or platform in wanted
 
     kept = tuple(i for i in every if fits(targets[i]))
-    only = f"{_os_names(wanted)} only"
+    names = _os_names(wanted)
+    only = f"{names} only"
     if not kept:
+        running = "it" if len(targets) == 1 else f"all {len(targets)}"
         return AutoTargets(
             every,
             (),
-            f"{only}, but no selected target is; running all {len(targets)}",
+            f"{only}, and no selected target is {names}; running {running} anyway",
             fallback=True,
         )
-    skipped = tuple(t for i, t in enumerate(targets) if i not in kept)
+    keep = set(kept)
+    skipped = tuple(t for i, t in enumerate(targets) if i not in keep)
     if not skipped:
         return AutoTargets(kept, (), f"{only}; every selected target fits or its OS is unknown")
-    oses = _os_names(analyzer_platform(t) or "?" for t in skipped)
+    # A skipped target's OS is always known: an unknown one is kept.
+    oses = _os_names(cast(str, analyzer_platform(t)) for t in skipped)
     return AutoTargets(kept, skipped, f"{only}; skipping {len(skipped)} of {len(targets)} ({oses})")
 
 
@@ -520,6 +524,7 @@ class TargetPreview:
     targeting: str = ""
     """Why the client targets are what they are (:attr:`AutoTargets.reason`)."""
     targeting_fallback: bool = False
+    """Auto-targeting would have skipped every target, so all of them run."""
 
     @property
     def session_text(self) -> str:

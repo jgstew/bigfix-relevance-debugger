@@ -2801,7 +2801,7 @@ def test_auto_targets_keep_everything_without_an_os_signal():
 
     assert kept(choice, targets) == targets
     assert choice.skipped == ()
-    assert "no OS" in choice.reason
+    assert choice.reason == "can't tell which OS it runs on; running all selected"
 
 
 def test_auto_targets_run_all_when_every_target_would_be_skipped():
@@ -2812,8 +2812,18 @@ def test_auto_targets_run_all_when_every_target_would_be_skipped():
     assert kept(choice, targets) == targets
     assert choice.skipped == ()
     assert choice.fallback
-    assert "no selected target" in choice.reason
-    assert "running all 2" in choice.reason
+    assert choice.reason == (
+        "windows only, and no selected target is windows; running all 2 anyway"
+    )
+
+
+def test_auto_targets_fallback_with_one_target_runs_it_anyway():
+    choice = auto_target([ALMA], ("debian", "ubuntu"))
+
+    assert choice.fallback
+    assert choice.reason == (
+        "debian / ubuntu only, and no selected target is debian / ubuntu; running it anyway"
+    )
 
 
 def test_targeting_all_is_the_override():
@@ -2845,8 +2855,7 @@ def test_preview_counts_only_what_auto_targeting_keeps():
 
 
 def test_preview_sources_follow_the_kept_targets():
-    # Local is this machine (macOS on the dev box, unknown elsewhere); an SSH
-    # Windows host is ticked alongside two inventory hosts.
+    # A ticked SSH host (OS unknown, so kept) alongside two inventory hosts.
     form = TargetForm(ssh=True, ssh_host="box", inventory_selected=[0, 1])
 
     p = preview(form, inventory=[WIN, MAC], platforms=("windows",))
