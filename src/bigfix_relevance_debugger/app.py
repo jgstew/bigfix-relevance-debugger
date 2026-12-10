@@ -41,7 +41,7 @@ except ImportError as exc:  # iOS/Android installs leave NiceGUI out (pyproject.
         "mobile apps use bigfix_relevance_debugger.bridge"
     ) from exc
 from nicegui import background_tasks, ui
-from nicegui.events import GenericEventArguments, KeyEventArguments, ValueChangeEventArguments
+from nicegui.events import GenericEventArguments, ValueChangeEventArguments
 
 from bigfix_relevance_debugger import __version__
 from bigfix_relevance_debugger.analysis import (
@@ -203,22 +203,62 @@ MAC = sys.platform == "darwin"
 # Copying waits for the server, and WebKit only lets a click write the
 # clipboard while it is still being handled. So the click hands the clipboard
 # a promise of the text, then asks the server, whose answer
-# (fulfil_clipboard) keeps the promise.
-_COPY_CLICK_JS = """(...args) => {
-  const text = new Promise((resolve) => { window.bfrdClipboard = resolve; });
+# (fulfil_clipboard) keeps the promise. Only the page knows whether the write
+# worked, so it says "Copied" or why not. A newer click, or no answer in
+# COPY_TIMEOUT_MS, settles the pending copy so none is left hanging.
+COPY_TIMEOUT_MS = 10_000
+_COPY_CLICK_JS = (
+    """() => {
+  const notify = (o) => Quasar.Notify.create(o);
+  const previous = window.bfrdClipboard;
+  if (previous) {
+    previous.superseded = true;
+    previous.reject(new Error("superseded"));
+  }
+  const pending = {};
+  const copy = new Promise((resolve, reject) => {
+    pending.resolve = resolve;
+    pending.reject = reject;
+  });
+  window.bfrdClipboard = pending;
+  const timer = setTimeout(
+    () => pending.reject(new Error("the server did not answer")), @TIMEOUT@);
+  const text = copy.then((c) => c.text);
   const write = window.ClipboardItem && navigator.clipboard && navigator.clipboard.write
     ? navigator.clipboard.write([new ClipboardItem({
         "text/plain": text.then((t) => new Blob([t], {type: "text/plain"})),
       })])
     : text.then((t) => navigator.clipboard.writeText(t));
-  write.catch((e) => console.error("copy failed", e));
-  emit(...args);
+  Promise.all([copy, write])
+    .then(([c]) => notify({message: c.message}))
+    .catch((e) => {
+      if (!pending.superseded) notify({type: "negative", message: "Copy failed: " + e.message});
+    })
+    .finally(() => {
+      clearTimeout(timer);
+      if (window.bfrdClipboard === pending) window.bfrdClipboard = null;
+    });
+  emit();
 }"""
+).replace("@TIMEOUT@", str(COPY_TIMEOUT_MS))
 
 
-def fulfil_clipboard(text: str) -> None:
-    """Give the copy button's pending clipboard write its text."""
-    ui.run_javascript(f"window.bfrdClipboard && window.bfrdClipboard({json.dumps(text)})")
+# The native window's zoom keys. Capture phase, so the editor's own key
+# handling can't swallow them first; zoom_key decides which modifier counts.
+_ZOOM_KEYS_HTML = """<script>
+document.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || !["=", "+", "-", "0"].includes(e.key)) return;
+  e.preventDefault();
+  getElement(@ID@).$emit("zoom_key", {key: e.key, meta: e.metaKey, ctrl: e.ctrlKey});
+}, true);
+</script>"""
+
+
+def fulfil_clipboard(text: str, message: str) -> None:
+    """Give the copy button's pending clipboard write its text, and the page
+    the ``message`` to show once the write has worked."""
+    payload = json.dumps({"text": text, "message": message})
+    ui.run_javascript(f"window.bfrdClipboard && window.bfrdClipboard.resolve({payload})")
 
 
 _CSS = """
@@ -304,9 +344,11 @@ _RESULTS_BODY_SLOT = r"""
 </q-tr>
 <q-tr v-show="props.expand" :props="props">
   <q-td colspan="100%">
-    <q-btn v-if="props.row.copy" class="float-right" size="sm" flat round dense icon="content_copy"
-           @click="(e) => e.view.navigator.clipboard.writeText(props.row.copy)
-             .then(() => $q.notify({message: 'Copied', timeout: 1000}))">
+    <q-btn class="float-right" size="sm" flat round dense icon="content_copy"
+           @click="(e) => Promise.resolve()
+             .then(() => e.view.navigator.clipboard.writeText(props.row.copy))
+             .then(() => $q.notify({message: 'Copied', timeout: 1000}))
+             .catch((err) => $q.notify({type: 'negative', message: 'Copy failed: ' + err.message}))">
       <q-tooltip>Copy {{ props.row.ok ? 'the answers' : 'the error' }}</q-tooltip>
     </q-btn>
     <div class="bfrd-mono" style="white-space: pre-wrap">{{ props.row.answers }}</div>
@@ -486,16 +528,16 @@ async def root() -> None:
             ).mark("zoom-in").tooltip("Zoom in")
         if _native:
 
-            def on_key(e: KeyEventArguments) -> None:
-                if not e.action.keydown:
-                    return
-                m = e.modifiers
-                direction = zoom_key(e.key.name, meta=m.meta, ctrl=m.ctrl, mac=MAC)
+            def on_zoom_key(e: GenericEventArguments) -> None:
+                key = e.args
+                direction = zoom_key(key["key"], meta=key["meta"], ctrl=key["ctrl"], mac=MAC)
                 if direction is not None:
                     set_zoom(direction)
 
-            # ignore=[]: the editor has focus most of the time.
-            ui.keyboard(on_key, ignore=[]).mark("zoom-keys")
+            # Not ui.keyboard: that sends every key press, the editor's typing
+            # included, to catch three shortcuts. The page sends only those.
+            zoom_keys = ui.element().mark("zoom-keys").on("zoom_key", on_zoom_key)
+            ui.add_body_html(_ZOOM_KEYS_HTML.replace("@ID@", str(zoom_keys.id)))
         # Always in view, so the count shows whether the side panel is open or not.
         targets_toggle = (
             ui.button(icon="dns").props("flat no-caps color=white").mark("targets-toggle")
@@ -1533,10 +1575,13 @@ async def root() -> None:
     def copy_results() -> None:
         # What the table shows, in its order: the search and the pick apply.
         order = visible_results(state.rows, state.filter_text, state.pick)
-        fulfil_clipboard(results_tsv(state.rows, order))
-        ui.notify(f"Copied {len(order)} result" + ("" if len(order) == 1 else "s"))
+        fulfil_clipboard(
+            results_tsv(state.rows, order),
+            f"Copied {len(order)} result" + ("" if len(order) == 1 else "s"),
+        )
 
-    copy_button.on("click", copy_results, js_handler=_COPY_CLICK_JS)
+    # args=[]: the server needs nothing from the click, not the whole mouse event.
+    copy_button.on("click", copy_results, args=[], js_handler=_COPY_CLICK_JS)
     clear_button.on_click(clear_all)
 
     # --- activity log -------------------------------------------------------------
@@ -1931,8 +1976,10 @@ def main(argv: list[str] | None = None) -> None:
     _native = native
     if native:
         kwargs["window_size"] = WINDOW_SIZE
-        # pywebview turns both off by default, so answers couldn't be selected
-        # to copy and pinch or Ctrl+wheel couldn't zoom (issue 50).
+        # pywebview turns both off by default (issue 50): answers couldn't be
+        # selected to copy, and its script blocks Ctrl+wheel and pinch. Only
+        # the page's own zoom (the header buttons) works everywhere: macOS's
+        # backend never turns on WKWebView magnification, so pinch does nothing there.
         nicegui_app.native.window_args["text_select"] = True
         nicegui_app.native.window_args["zoomable"] = True
         # The favicon doesn't reach the macOS Dock or the Windows taskbar, which

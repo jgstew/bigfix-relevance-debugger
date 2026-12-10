@@ -1979,8 +1979,10 @@ async def test_export_includes_results_hidden_by_the_search(user, monkeypatch):
 
 @pytest.fixture
 def clipboard(monkeypatch):
-    copied: list[str] = []
-    monkeypatch.setattr(app_module, "fulfil_clipboard", copied.append)
+    copied: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        app_module, "fulfil_clipboard", lambda text, message: copied.append((text, message))
+    )
     return copied
 
 
@@ -1990,14 +1992,34 @@ async def test_copy_results_copies_the_visible_rows_as_tsv(user, monkeypatch, cl
 
     user.find(marker="copy-results").click()
 
-    [text] = clipboard
+    [(text, message)] = clipboard
     lines = text.splitlines()
     assert lines[0].startswith("Target\t")
     # What the table shows, in its order: the search hides the others.
     assert [line.split("\t")[0] for line in lines[1:]] == [
         r["host"] for r in results_table(user).rows
     ]
-    await notified(user, "Copied 3 results")
+    # The page says so once the write has worked; the server can't know it did.
+    assert message == "Copied 3 results"
+    await asyncio.sleep(0.1)
+    assert not user.notify.contains("Copied")
+
+
+async def test_copy_results_sends_the_server_no_mouse_event(user, monkeypatch, clipboard):
+    await evaluated_fleet(user, monkeypatch)
+
+    [copy] = user.find(marker="copy-results").elements
+    [listener] = [x for x in copy._event_listeners.values() if x.type == "click"]
+    assert listener.args == []
+
+
+def test_copy_results_settles_a_superseded_or_unanswered_copy():
+    # The browser half can't run here; pin that a second click or a silent
+    # server can't leave a copy pending, and that failure is reported.
+    js = app_module._COPY_CLICK_JS
+    assert "superseded" in js
+    assert "setTimeout" in js
+    assert "Copy failed" in js
 
 
 async def test_copy_results_is_disabled_until_there_are_results(user):
@@ -2007,8 +2029,12 @@ async def test_copy_results_is_disabled_until_there_are_results(user):
 
 
 def test_an_expanded_row_copies_in_the_click_itself():
-    # The browser half can't run here; pin that the click writes, not the server.
-    assert "navigator.clipboard.writeText(props.row.copy)" in app_module._RESULTS_BODY_SLOT
+    # The browser half can't run here; pin that the click writes, not the server,
+    # that a failure says so, and that a row answering only "" still has the button.
+    slot = app_module._RESULTS_BODY_SLOT
+    assert "navigator.clipboard.writeText(props.row.copy)" in slot
+    assert "Copy failed" in slot
+    assert 'v-if="props.row.copy"' not in slot
 
 
 def zoom_style(user) -> str | None:
@@ -2040,17 +2066,8 @@ async def test_zoom_buttons_step_and_reset(user):
 
 
 def key_event(key: str, *, meta: bool = False, ctrl: bool = False) -> dict:
-    return {
-        "action": "keydown",
-        "repeat": False,
-        "key": key,
-        "code": "",
-        "location": 0,
-        "altKey": False,
-        "ctrlKey": ctrl,
-        "metaKey": meta,
-        "shiftKey": False,
-    }
+    # What the page's key listener sends: only zoom-shaped presses reach the server.
+    return {"key": key, "meta": meta, "ctrl": ctrl}
 
 
 async def test_native_window_zooms_with_the_keyboard(user, monkeypatch):
@@ -2058,12 +2075,20 @@ async def test_native_window_zooms_with_the_keyboard(user, monkeypatch):
     monkeypatch.setattr(app_module, "MAC", True)
     await user.open("/")
 
-    user.find(marker="zoom-keys").trigger("key", key_event("=", meta=True))
-    user.find(marker="zoom-keys").trigger("key", key_event("=", meta=True))
+    user.find(marker="zoom-keys").trigger("zoom_key", key_event("=", meta=True))
+    user.find(marker="zoom-keys").trigger("zoom_key", key_event("=", meta=True))
     assert button(user, "zoom-reset").text == "125%"
 
-    user.find(marker="zoom-keys").trigger("key", key_event("0", meta=True))
+    user.find(marker="zoom-keys").trigger("zoom_key", key_event("0", meta=True))
     assert button(user, "zoom-reset").text == "100%"
+
+
+async def test_zoom_keys_do_not_send_every_key_press_to_the_server(user, monkeypatch):
+    # ui.keyboard would: all the editor's typing, to catch three shortcuts.
+    monkeypatch.setattr(app_module, "_native", True)
+    await user.open("/")
+
+    assert not [e for e in user.client.elements.values() if isinstance(e, ui.keyboard)]
 
 
 async def test_a_browser_tab_has_no_zoom_keys(user):
