@@ -24,6 +24,13 @@ on:
   # the release job; the tag check below still makes it a no-op if the tag
   # exists
   workflow_dispatch:
+    inputs:
+      # off by default: macOS runners can queue for a long time, and the
+      # same code already passed the macOS smoke test on its pull request
+      macos:
+        description: Also run the wheel smoke test on macOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -129,9 +136,10 @@ jobs:
           esac
 
   # The gates. Reusing the test and pre-commit workflows means the release is
-  # blocked by the exact same jobs that guard PRs (including the wheel smoke
-  # test on Linux, macOS and Windows), with no polling. Both run in parallel
-  # off `version`.
+  # blocked by the same jobs that guard PRs, with no polling, except that the
+  # wheel smoke test runs on Linux and Windows only, unless a manual run ticks
+  # `macos`: the PR already ran it on macOS. Both run in parallel off
+  # `version`.
   #
   # The calls keep `./` and silence zizmor's self-repository audit, which
   # wants GitHub's newer `$/` syntax that actionlint v1.7.12 rejects
@@ -141,6 +149,9 @@ jobs:
     needs: version
     if: needs.version.outputs.release_needed == 'true'
     uses: ./.github/workflows/test.yaml # zizmor: ignore[self-repository]
+    with:
+      # `== true`: a push has no inputs, and null must mean false
+      macos: ${{ inputs.macos == true }}
 
   pre-commit:
     name: pre-commit
@@ -188,8 +199,8 @@ jobs:
           python-version: "3.13"
 
       # The exact bytes the gates tested: test.yaml's `build` job uploaded
-      # them and its smoke matrix ran them on Linux, macOS and Windows. No
-      # second `uv build` here: the wheel records the hatchling that built it
+      # them and its smoke matrix ran them on Linux and Windows, and on macOS
+      # if the run ticked `macos`. No second `uv build` here: the wheel records the hatchling that built it
       # (WHEEL's Generator), so a rebuild after a hatchling release would ship
       # untested bytes, and a re-run's rebuild would no longer match what an
       # earlier attempt already put on PyPI. Artifacts belong to the run, so

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -125,3 +126,69 @@ def test_ci_and_ci_local_resolve_for_every_mobile_platform(path):
     assert "--only-binary :all:" in text
     for platform in MOBILE_PLATFORMS:
         assert platform in text, f"{path} doesn't resolve for {platform}"
+
+
+def workflow(name: str) -> str:
+    return (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+
+
+def smoke_oses(event_name: str, macos_input: object) -> list[str]:
+    """Evaluate test.yaml's smoke `os:` matrix expression for one trigger.
+
+    GitHub's `&&`/`||` return an operand, as Python's `and`/`or` do, and an
+    input a trigger doesn't define is null, so translating the expression is
+    enough to check which runners each trigger gets.
+    """
+    match = re.search(r"^\s*os:\s*\$\{\{(.+)\}\}\s*$", workflow("test.yaml"), re.MULTILINE)
+    assert match, "test.yaml's smoke matrix `os:` isn't a single ${{ }} expression"
+    expr = (
+        match.group(1)
+        .replace("fromJSON", "json_loads")
+        .replace("github.event_name", "event_name")
+        .replace("inputs.macos", "macos")
+        .replace("&&", " and ")
+        .replace("||", " or ")
+    )
+    names = {"json_loads": json.loads, "event_name": event_name, "macos": macos_input}
+    return eval(expr, {"__builtins__": {}}, names)  # our own workflow file, no builtins
+
+
+@pytest.mark.parametrize(
+    ("event_name", "macos_input", "wanted"),
+    [
+        ("pull_request", None, True),
+        ("push", None, False),
+        # a release run calls test.yaml with the caller's event and its input
+        ("push", False, False),
+        ("workflow_dispatch", False, False),
+        ("workflow_dispatch", True, True),
+    ],
+)
+def test_macos_smoke_runs_by_default_only_on_pull_requests(event_name, macos_input, wanted):
+    """macOS runners queue for a long time, so main and release runs opt in to them."""
+    oses = smoke_oses(event_name, macos_input)
+    assert {"ubuntu-latest", "windows-latest"} <= set(oses)
+    assert ("macos-latest" in oses) is wanted
+
+
+@pytest.mark.parametrize("name", ["test.yaml", "tag_and_release.yaml"])
+def test_manual_and_called_runs_can_opt_in_to_macos(name):
+    """Each `macos` input is a boolean that defaults to off."""
+    text = workflow(name)
+    triggers = (
+        ["workflow_dispatch", "workflow_call"] if name == "test.yaml" else ["workflow_dispatch"]
+    )
+    for trigger in triggers:
+        block = re.search(rf"^  {trigger}:\n((?:    .*\n|\n)+)", text, re.MULTILINE)
+        assert block, f"{name} has no {trigger} inputs"
+        assert re.search(
+            r"macos:\n(?:\s+description:.*\n)?\s+type: boolean\n\s+default: false", block.group(1)
+        ), f"{name}'s {trigger} has no boolean `macos` input defaulting to false"
+
+
+def test_release_passes_its_macos_choice_to_the_test_gate():
+    text = workflow("tag_and_release.yaml")
+    gate = re.search(r"^  test:\n((?:    .*\n)+)", text, re.MULTILINE)
+    assert gate
+    # `== true`: on a push the input is null, which must mean false
+    assert "macos: ${{ inputs.macos == true }}" in gate.group(1)

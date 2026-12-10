@@ -438,7 +438,10 @@ uv run pyright src tests
 ```
 
 CI runs the same (with `ruff format --check`) on Python 3.11 and 3.13, plus pre-commit and a smoke test
-of the built wheel through `uvx` on Linux, macOS and Windows.
+of the built wheel through `uvx` on Linux and Windows. The smoke test also
+runs on macOS for pull requests, and for a manual run (of either workflow)
+with **macos** ticked; pushes to `main` and releases skip it by default,
+because macOS runners can queue for a long time.
 
 Unit tests need no Docker, qna, network or BigFix server: evaluation runs
 the real orchestrator against an injected fake transport, session relevance

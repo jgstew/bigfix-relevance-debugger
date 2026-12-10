@@ -6,10 +6,23 @@ on:
   push:
     branches:
       - main
+  # macOS runners can queue for a long time, so only pull requests run the
+  # macOS smoke test by default; a push to main skips it, and a manual run or
+  # a release (tag_and_release.yaml) runs it only when `macos` is ticked
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the wheel smoke test on macOS
+        type: boolean
+        default: false
   # so .github/workflows/tag_and_release.yaml can gate a release on these
   # exact jobs rather than polling for other checks to go green
   workflow_call:
+    inputs:
+      macos:
+        description: Also run the wheel smoke test on macOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -150,7 +163,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS on pull requests, or when the `macos` input is ticked. In a
+        # workflow_call, github.event_name is the caller's (push or
+        # workflow_dispatch), so a release is never treated as a PR. An input
+        # the trigger doesn't define (push, pull_request) is null, so false.
+        os: ${{ fromJSON((github.event_name == 'pull_request' || inputs.macos) && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     defaults:
       run:
         # Git Bash on Windows, so the dist/*.whl glob and the script below
