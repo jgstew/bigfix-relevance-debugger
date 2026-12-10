@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -74,6 +75,8 @@ def captured_run(monkeypatch):
     # Native mode is available unless a test says otherwise.
     monkeypatch.setattr(app_module, "native_window_problem", lambda: None)
     monkeypatch.setattr(app_module.nicegui_app.native, "start_args", {})
+    monkeypatch.setattr(app_module.nicegui_app.native, "window_args", {})
+    monkeypatch.setattr(app_module, "_native", False)
     return calls
 
 
@@ -193,6 +196,22 @@ def test_main_defaults_to_a_native_window(captured_run):
     assert "port" not in call
 
 
+def test_native_window_allows_selecting_text_and_pinch_zoom(captured_run):
+    # pywebview turns both off by default: no copying answers, no zooming (issue 50).
+    main([])
+
+    window_args = app_module.nicegui_app.native.window_args
+    assert window_args["text_select"] is True
+    assert window_args["zoomable"] is True
+    assert app_module._native is True
+
+
+def test_browser_tab_leaves_zoom_keys_to_the_browser(captured_run):
+    main(["--browser"])
+
+    assert app_module._native is False
+
+
 def test_browser_flag_opens_a_tab_instead(captured_run):
     main(["--browser"])
 
@@ -226,7 +245,9 @@ def test_native_unavailable_falls_back_to_a_browser_tab(captured_run, monkeypatc
 
 def test_main_closes_the_session_clients_on_shutdown(captured_run, monkeypatch):
     handlers: list = []
-    fake_app = SimpleNamespace(on_shutdown=handlers.append, native=SimpleNamespace(start_args={}))
+    fake_app = SimpleNamespace(
+        on_shutdown=handlers.append, native=SimpleNamespace(start_args={}, window_args={})
+    )
     monkeypatch.setattr(app_module, "nicegui_app", fake_app)
 
     main([])
@@ -1952,6 +1973,133 @@ async def test_export_includes_results_hidden_by_the_search(user, monkeypatch):
 
     [payload] = exported
     assert len(json.loads(payload)) == len(FLEET)
+
+
+# --- copy and zoom (issue 50) -------------------------------------------------------
+
+
+@pytest.fixture
+def clipboard(monkeypatch):
+    copied: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        app_module, "fulfil_clipboard", lambda text, message: copied.append((text, message))
+    )
+    return copied
+
+
+async def test_copy_results_copies_the_visible_rows_as_tsv(user, monkeypatch, clipboard):
+    await evaluated_fleet(user, monkeypatch)
+    await search(user, "debian")
+
+    user.find(marker="copy-results").click()
+
+    [(text, message)] = clipboard
+    lines = text.splitlines()
+    assert lines[0].startswith("Target\t")
+    # What the table shows, in its order: the search hides the others.
+    assert [line.split("\t")[0] for line in lines[1:]] == [
+        r["host"] for r in results_table(user).rows
+    ]
+    # The page says so once the write has worked; the server can't know it did.
+    assert message == "Copied 3 results"
+    await asyncio.sleep(0.1)
+    assert not user.notify.contains("Copied")
+
+
+async def test_copy_results_sends_the_server_no_mouse_event(user, monkeypatch, clipboard):
+    await evaluated_fleet(user, monkeypatch)
+
+    [copy] = user.find(marker="copy-results").elements
+    [listener] = [x for x in copy._event_listeners.values() if x.type == "click"]
+    assert listener.args == []
+
+
+def test_copy_results_settles_a_superseded_or_unanswered_copy():
+    # The browser half can't run here; pin that a second click or a silent
+    # server can't leave a copy pending, and that failure is reported.
+    js = app_module._COPY_CLICK_JS
+    assert "superseded" in js
+    assert "setTimeout" in js
+    assert "Copy failed" in js
+
+
+async def test_copy_results_is_disabled_until_there_are_results(user):
+    await user.open("/")
+
+    assert not button(user, "copy-results").enabled
+
+
+def test_an_expanded_row_copies_in_the_click_itself():
+    # The browser half can't run here; pin that the click writes, not the server,
+    # that a failure says so, and that a row answering only "" still has the button.
+    slot = app_module._RESULTS_BODY_SLOT
+    assert "navigator.clipboard.writeText(props.row.copy)" in slot
+    assert "Copy failed" in slot
+    assert 'v-if="props.row.copy"' not in slot
+    # Vue templates see only a few globals; Promise and navigator aren't among
+    # them, so they come from the click event's window (a real run threw).
+    assert re.search(r"(?<!view\.)\b(Promise|navigator)\.", slot) is None
+
+
+def zoom_style(user) -> str | None:
+    queries = [e for e in user.client.elements.values() if e.props.get("selector") == "html"]
+    # A variable the CSS zooms the page's content by, not zoom on <html>:
+    # that breaks Quasar's measuring of the header (checked in a real run).
+    return queries[-1].props["style"].get("--bfrd-zoom") if queries else None
+
+
+def test_the_zoom_applies_inside_the_layout_not_to_it():
+    assert "zoom: var(--bfrd-zoom" in app_module._CSS
+
+
+async def test_zoom_buttons_step_and_reset(user):
+    await user.open("/")
+    assert button(user, "zoom-reset").text == "100%"
+
+    user.find(marker="zoom-in").click()
+    assert button(user, "zoom-reset").text == "110%"
+    assert zoom_style(user) == "1.1"
+
+    user.find(marker="zoom-out").click()
+    user.find(marker="zoom-out").click()
+    assert button(user, "zoom-reset").text == "90%"
+
+    user.find(marker="zoom-reset").click()
+    assert button(user, "zoom-reset").text == "100%"
+    assert zoom_style(user) == "1.0"
+
+
+def key_event(key: str, *, meta: bool = False, ctrl: bool = False) -> dict:
+    # What the page's key listener sends: only zoom-shaped presses reach the server.
+    return {"key": key, "meta": meta, "ctrl": ctrl}
+
+
+async def test_native_window_zooms_with_the_keyboard(user, monkeypatch):
+    monkeypatch.setattr(app_module, "_native", True)
+    monkeypatch.setattr(app_module, "MAC", True)
+    await user.open("/")
+
+    user.find(marker="zoom-keys").trigger("zoom_key", key_event("=", meta=True))
+    user.find(marker="zoom-keys").trigger("zoom_key", key_event("=", meta=True))
+    assert button(user, "zoom-reset").text == "125%"
+
+    user.find(marker="zoom-keys").trigger("zoom_key", key_event("0", meta=True))
+    assert button(user, "zoom-reset").text == "100%"
+
+
+async def test_zoom_keys_do_not_send_every_key_press_to_the_server(user, monkeypatch):
+    # ui.keyboard would: all the editor's typing, to catch three shortcuts.
+    monkeypatch.setattr(app_module, "_native", True)
+    await user.open("/")
+
+    assert not [e for e in user.client.elements.values() if isinstance(e, ui.keyboard)]
+
+
+async def test_a_browser_tab_has_no_zoom_keys(user):
+    # The browser zooms itself; ours on top would zoom twice.
+    await user.open("/")
+
+    assert not [e for e in user.client.elements.values() if "zoom-keys" in e._markers]
 
 
 # --- clear (issue 4) -----------------------------------------------------------------------

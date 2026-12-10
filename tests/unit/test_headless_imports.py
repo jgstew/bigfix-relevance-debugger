@@ -30,6 +30,7 @@ HEADLESS = (
     "bigfix_relevance_debugger.connections",
     "bigfix_relevance_debugger.bridge",
     "bigfix_relevance_debugger.selfcheck",
+    "bigfix_relevance_debugger.zoom",
 )
 
 

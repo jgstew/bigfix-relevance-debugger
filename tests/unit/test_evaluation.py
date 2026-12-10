@@ -62,9 +62,11 @@ from bigfix_relevance_debugger.evaluation import (
     pick_phrase,
     preview_targets,
     resolve_container_arches,
+    result_copy_text,
     results_row_details,
     results_summary,
     results_table_row,
+    results_tsv,
     run_breakdown,
     session_evaluation,
     session_result_to_dict,
@@ -1219,6 +1221,7 @@ def test_table_row_cells_are_scalars():
         "detail": "qna 11.0.7.61",
         "error": None,
         "raw": "Q: x\nA: a\nA: b\n",
+        "copy": "a\nb",
     }
 
 
@@ -1284,6 +1287,61 @@ def test_preview_cuts_a_single_long_answer_with_an_ellipsis():
     preview = answers_preview(row("h", ["x" * 500, "y"]), limit=20)
 
     assert preview == "x" * 19 + "… (+1 more)"
+
+
+# --- copying results (issue 50) ----------------------------------------------------
+
+
+def test_copy_text_is_the_answers_verbatim_one_per_line():
+    # Verbatim: an empty-string answer pastes as an empty line, not as "".
+    assert result_copy_text(row("h", ["a", "", "c d"])) == "a\n\nc d"
+
+
+def test_copy_text_of_an_error_is_the_error():
+    assert result_copy_text(row("h", error="boom")) == "boom"
+    assert result_copy_text(row("h", error_kind="timeout")) == "timeout"
+
+
+def test_copy_text_of_no_answers_is_empty():
+    assert result_copy_text(row("h")) == ""
+
+
+def test_tsv_has_a_header_then_the_rows_in_the_given_order():
+    rows = [row("a", ["x"], qna_version="11"), row("b", error="boom")]
+
+    lines = results_tsv(rows, [1, 0]).splitlines()
+
+    assert lines[0].split("\t") == [
+        "Target",
+        "Dialect",
+        "Status",
+        "Count",
+        "Answers",
+        "Error",
+        "Platform",
+        "qna",
+        "ms",
+    ]
+    assert lines[1].split("\t")[:6] == ["ssh:b", "client", "transport", "0", "", "boom"]
+    assert lines[2].split("\t")[:6] == ["ssh:a", "client", "ok", "1", "x", ""]
+    assert lines[2].split("\t")[7] == "11"
+
+
+def test_tsv_keeps_several_answers_in_one_quoted_cell():
+    # Spreadsheets paste a quoted cell with newlines as one cell.
+    tsv = results_tsv([row("a", ["x", 'say "hi"\tthere'])], [0])
+
+    assert tsv.splitlines()[1].split("\t")[4] == '"x'
+    assert '"x\nsay ""hi""\tthere"' in tsv
+
+
+def test_an_expanded_row_carries_its_copy_text():
+    # The row's copy button writes it in the click itself: WebKit allows no later write.
+    assert results_row_details(row("h", ["a", "b"]))["copy"] == "a\nb"
+
+
+def test_tsv_of_nothing_is_just_the_header():
+    assert results_tsv([], []).count("\n") == 1
 
 
 def test_preview_shows_everything_when_it_fits():

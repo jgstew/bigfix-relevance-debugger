@@ -20,6 +20,9 @@ Entry point: `bigfix_relevance_debugger.app:main`, run via
   - `evaluation.py`: target form -> `Target`s, inventory loading, streaming,
     session relevance (`stream_session`) and `run_breakdown`. Async.
   - `log_bridge.py`: library loggers -> UI callback, thread-safe.
+  - `zoom.py`: page zoom steps and shortcut keys. Pure. The page sets
+    `--bfrd-zoom`, which `_CSS` applies inside Quasar's layout: zoom on
+    `<html>` breaks Quasar's header measuring.
   - `connections.py`: where BigFix connections come from, a
     `ConnectionSource`: `LibraryConfig` (the session library's own lookup,
     the desktop default) or `AppConnections` (a JSON file in the app's data
