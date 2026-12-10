@@ -563,3 +563,149 @@ def test_levels_after_the_whole_expression_are_innermost_first():
         "size of it",
         WHOSE_EXAMPLE,
     ]
+
+
+# --- badge hints (issue 53) ---------------------------------------------------------
+
+REGISTRY = 'exists keys "HKLM\\Software" of registry'
+
+
+def _badge(view: AnalysisView, key: str) -> analysis.BadgeView:
+    return next(b for b in analysis.analysis_badges(view) if b.key == key)
+
+
+def test_analysis_badges_in_display_order():
+    view = summarize('exists key "HKLM\\x" of registry and exists wmi select "x"')
+
+    keys = [b.key for b in analysis.analysis_badges(view)]
+
+    assert keys == ["dialect", "type", "type-error", "complexity", "cost", "costly"]
+
+
+def test_badges_are_frozen_and_every_one_has_a_hint():
+    for badge in analysis.analysis_badges(summarize(WHOSE_EXAMPLE)):
+        assert badge.hint
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            badge.hint = "x"  # type: ignore[misc]
+
+
+def test_dialect_hint_gives_the_reason_and_the_platforms():
+    badge = _badge(summarize(REGISTRY), "dialect")
+
+    assert badge.label == "dialect: client"
+    assert "only client relevance has" in badge.hint
+    assert "registry" in badge.hint
+    assert "Runs on windows only" in badge.hint
+
+
+def test_dialect_hint_for_a_portable_expression_says_every_client_platform():
+    badge = _badge(summarize("name of operating system"), "dialect")
+
+    assert "debian, macos, rhel, ubuntu, windows" in badge.hint
+
+
+def test_dialect_hint_for_session_only_says_where_it_runs():
+    badge = _badge(summarize("names of bes computers"), "dialect")
+
+    assert badge.label == "dialect: session"
+    assert "BigFix server" in badge.hint
+    assert "Runs on" not in badge.hint
+
+
+def test_dialect_hint_after_a_parse_error_names_no_platforms():
+    badge = _badge(summarize("name of (operating system"), "dialect")
+
+    assert "Runs on" not in badge.hint
+    assert "doesn't parse" in badge.hint
+
+
+def test_type_hint_explains_singular():
+    badge = _badge(summarize("name of operating system"), "type")
+
+    assert badge.label == "type: singular string"
+    assert "exactly one" in badge.hint
+    assert "string" in badge.hint
+
+
+def test_type_hint_explains_plural():
+    badge = _badge(summarize(WHOSE_EXAMPLE), "type")
+
+    assert "zero or more" in badge.hint
+
+
+def test_type_hint_says_a_singular_boolean_can_be_applicability_relevance():
+    assert "applicability" in _badge(summarize(REGISTRY), "type").hint
+    assert "applicability" not in _badge(summarize("name of operating system"), "type").hint
+
+
+def test_no_type_badge_without_a_type():
+    keys = [b.key for b in analysis.analysis_badges(summarize("name of (operating system"))]
+
+    assert "type" not in keys
+
+
+def test_type_error_badge_is_short_and_its_hint_is_the_full_message():
+    view = summarize('exists key "HKLM\\x" of registry')
+    (message,) = view.type_errors
+    badge = _badge(view, "type-error")
+
+    assert badge.hint == message
+    assert len(badge.label) <= analysis.BADGE_LABEL_MAX + 1
+    assert badge.label.endswith("\u2026")
+    assert message.startswith(badge.label[:-1])
+    assert badge.color == "negative"
+
+
+def test_short_type_error_keeps_its_label_whole():
+    assert analysis.short_label("short") == "short"
+
+
+def test_complexity_hint_names_what_drives_the_score():
+    view = summarize('sha1 of file "c:\\x"')
+    badge = _badge(view, "complexity")
+
+    assert badge.label == f"complexity: {view.complexity_score:g}"
+    # The analyzer's biggest contribution here is the hashing cost.
+    assert "evaluation cost 12" in badge.hint
+    assert "higher is worse" in badge.hint.lower()
+
+
+def test_complexity_hint_uses_plain_words_for_the_metrics():
+    hint = _badge(summarize("(1;2)"), "complexity").hint
+
+    assert "; clauses 4" in hint or "clauses 4" in hint
+    assert "semicolon_clauses" not in hint
+
+
+def test_cost_hint_with_no_costly_inspector():
+    badge = _badge(summarize("name of operating system"), "cost")
+
+    assert badge.label == "cost: 0"
+    assert "No inspector here is known to be expensive" in badge.hint
+
+
+def test_cost_hint_names_each_costly_family_and_its_share():
+    hint = _badge(summarize('sha1 of file "c:\\x"'), "cost").hint
+
+    assert "hashing 12" in hint
+
+
+def test_costly_inspector_hint_says_why_and_where():
+    view = summarize('exists wmi select "x"')
+    badge = _badge(view, "costly")
+
+    assert badge.label == "wmi query"
+    assert badge.color == "warning"
+    assert "round-trips to the WMI provider" in badge.hint
+    assert "windows" in badge.hint
+    assert "costs 6" in badge.hint
+
+
+def test_costly_inspector_views_follow_the_analyzer():
+    view = summarize('names of files of descendant folders of folder "/"')
+
+    (rule,) = view.cost_rules
+    assert rule.label == "folder recursion"
+    assert rule.cost == view.evaluation_cost
+    assert "directory tree" in rule.why
+    assert "windows" in rule.platforms

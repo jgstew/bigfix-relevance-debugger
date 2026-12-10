@@ -220,6 +220,15 @@ Windows; Linux containers use the host's architecture). Its smoke steps copy
   `app.discover_into`); session-only relevance with no BigFix server shows
   the `config` row saying how to add one; both dialects run what is
   configured, never discover, and advise adding a server when there is none.
+- **Every badge says more on hover and on click** (issue 53). A badge or
+  chip with no click action of its own gets `app.add_hint(element, text)`:
+  a tooltip, and the same text in a popup on click, since touch screens
+  have no hover. The analysis row's chips and their hints are pure
+  (`analysis.analysis_badges(view)` -> `BadgeView`), built from the
+  analyzer's own data (dialect fit, platforms, type, complexity
+  contributions, cost rules), and the bridge returns them as `badges`.
+  Badges in Vue slots carry a `q-tooltip` and a `q-menu` with the same
+  text; pin that text in a test and check it in a real run.
 - **`ui.notify` and new elements need a slot, and NiceGUI keeps the slot
   stack per task.** Start page work in a task with `in_page(...)` (it enters
   the page's client), never a bare `asyncio.create_task`. The simulated

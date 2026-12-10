@@ -326,6 +326,15 @@ def test_analyze_gives_the_analysis_and_highlight_spans(b):
     assert [s["start"] for s in spans] == sorted(s["start"] for s in spans)
 
 
+def test_analyze_gives_the_badges_with_their_hints(b):
+    result = ok(b, "analyze", text='exists wmi select "x"')
+
+    badges = result["badges"]
+    assert [x["key"] for x in badges] == ["dialect", "type", "complexity", "cost", "costly"]
+    assert all(set(x) == {"key", "label", "icon", "color", "hint", "outline"} for x in badges)
+    assert "WMI provider" in badges[-1]["hint"]
+
+
 def test_analyze_takes_the_dialect_picker(b):
     result = ok(b, "analyze", text="names of bes computers", mode="client")
 

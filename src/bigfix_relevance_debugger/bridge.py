@@ -8,6 +8,7 @@ Methods (args -> result):
 
 * ``info`` {} -> python, platform, versions, secrets (the store's name), data_dir
 * ``analyze`` {text, mode?} -> the ``AnalysisView`` + ``highlight``: [{start, end, kind}]
+  + ``badges``: [{key, label, icon, color, hint, outline}] (hint: tooltip text)
 * ``connections`` {} -> connections, has_secret {name: bool}, backends
 * ``save_connection`` {connection, password?} -> {}
 * ``delete_connection`` {name} -> {}
@@ -61,7 +62,14 @@ from bigfix_remote_session_relevance import (
 )
 
 from bigfix_relevance_debugger import selfcheck
-from bigfix_relevance_debugger.analysis import AUTO, CLIENT, DIALECT_MODES, SESSION, summarize
+from bigfix_relevance_debugger.analysis import (
+    AUTO,
+    CLIENT,
+    DIALECT_MODES,
+    SESSION,
+    analysis_badges,
+    summarize,
+)
 from bigfix_relevance_debugger.connections import (
     BACKENDS,
     AppConnections,
@@ -398,6 +406,7 @@ class Bridge:
         view = summarize(text, _mode(args))
         result = dataclasses.asdict(view)
         result["dialect"] = view.dialect
+        result["badges"] = [dataclasses.asdict(badge) for badge in analysis_badges(view)]
         result["highlight"] = [
             {"start": s.start, "end": s.end, "kind": str(s.kind)} for s in highlight(text)
         ]
