@@ -27,8 +27,8 @@ from nicegui import ui
 from nicegui.testing.user_download import UserDownload
 from nicegui.testing.user_simulation import user_simulation
 
+from bigfix_relevance_debugger import analysis, evaluation
 from bigfix_relevance_debugger import app as app_module
-from bigfix_relevance_debugger import evaluation
 from bigfix_relevance_debugger.app import Debouncer, build_parser, main
 from bigfix_relevance_debugger.evaluation import (
     AnswerTally,
@@ -3935,3 +3935,114 @@ async def test_both_dialects_count_and_run_the_narrowed_targets(monkeypatch, tmp
 
         assert seen == [["win-box"]]
         assert calls == [text]
+
+
+# --- hints on badges (issue 53) ------------------------------------------------------------
+# Every badge without a click action of its own shows its hint in a tooltip on
+# hover and in a popup on click, for touch screens where hover doesn't work.
+# Asserted on the elements: should_see would also match the tooltip's text.
+
+
+def hint_parts(element) -> tuple[ui.tooltip, ui.menu]:
+    [tooltip] = [e for e in element.descendants() if isinstance(e, ui.tooltip)]
+    [menu] = [e for e in element.descendants() if isinstance(e, ui.menu)]
+    return tooltip, menu
+
+
+def popup_text(menu: ui.menu) -> str:
+    return " ".join(e.text for e in menu.descendants() if isinstance(e, ui.label))
+
+
+async def assert_hinted(user, marker: str, hint: str) -> None:
+    """The element marked ``marker`` has ``hint`` as its tooltip, and a click
+    shows it in a popup."""
+    element = min(user.find(marker=marker).elements, key=lambda e: e.id)  # what click() picks
+    tooltip, menu = hint_parts(element)
+    assert tooltip.text == hint
+    assert popup_text(menu) == hint
+    assert menu.value is False
+
+    user.find(marker=marker).click()
+    await asyncio.sleep(0.05)
+
+    assert menu.value is True
+
+
+async def test_each_analysis_badge_shows_its_hint_on_hover_and_click(user):
+    text = 'exists key "HKLM\\x" of registry and exists wmi select "x"'
+    await user.open("/")
+    await set_text(user, text)
+
+    badges = analysis.analysis_badges(analysis.summarize(text))
+    assert {b.key for b in badges} >= {"dialect", "type", "type-error", "costly"}
+    for badge in badges:
+        await user.should_see(marker=f"badge-{badge.key}")
+        assert badge.label in {e.text for e in user.find(marker=f"badge-{badge.key}").elements}
+        await assert_hinted(user, f"badge-{badge.key}", badge.hint)
+
+
+async def test_breakdown_outcome_badge_shows_its_hint_on_click(user, monkeypatch):
+    async def fake_breakdown(view, target, opts, **upstream) -> list[LevelResult]:
+        return [
+            LevelResult(level, ProbeView(level.probe, "count", 1, 1, 0), None, False)
+            for level in view.levels
+        ]
+
+    monkeypatch.setattr(app_module, "run_breakdown", fake_breakdown)
+    await user.open("/")
+    await set_text(user, "name of operating system")
+    user.find(marker="target-local").click()
+    user.find(marker="breakdown").click()
+    await user.should_see(marker="breakdown-outcome")
+
+    await assert_hinted(user, "breakdown-outcome", app_module._OUTCOME_HINTS["count"])
+
+
+async def test_pick_chip_shows_its_hint_on_click(user, monkeypatch):
+    await evaluated_summary_fleet(user, monkeypatch, *PICK_FLEET)
+    await pick(user, "Linux Debian 11")
+    await user.should_see(marker="results-pick")
+
+    await assert_hinted(user, "results-pick", app_module.PICK_HINT)
+
+
+def test_session_badge_in_the_results_slot_has_a_hint_and_opens_it_on_click():
+    """The slot runs only in a browser: pin its text (checked in a real run)."""
+    slot = app_module._RESULTS_BODY_SLOT
+    badge = slot[slot.index("<q-badge") : slot.index("</q-badge>")]
+
+    assert f"<q-tooltip>{app_module.SESSION_HINT}</q-tooltip>" in badge
+    assert "<q-menu" in badge and app_module.SESSION_HINT in badge.split("<q-menu")[1]
+    assert "cursor-pointer" in badge
+
+
+def test_a_hint_popup_hides_the_tooltip_it_would_sit_under():
+    """CSS, so it covers the Vue-slot badges too (checked in a real run)."""
+    assert "body:has(.q-menu .bfrd-hint) .q-tooltip { display: none; }" in app_module._CSS
+
+
+async def test_a_second_click_on_a_badge_closes_its_popup(user):
+    await user.open("/")
+    await set_text(user, "name of operating system")
+    [chip] = user.find(marker="badge-dialect").elements
+    _tooltip, menu = hint_parts(chip)
+
+    user.find(marker="badge-dialect").click()
+    await asyncio.sleep(0.05)
+    assert menu.value is True
+    user.find(marker="badge-dialect").click()
+    await asyncio.sleep(0.05)
+
+    assert menu.value is False
+
+
+async def test_removing_the_pick_does_not_open_the_chips_popup(user, monkeypatch):
+    await evaluated_summary_fleet(user, monkeypatch, *PICK_FLEET)
+    await pick(user, "Linux Debian 11")
+    _tooltip, menu = hint_parts(pick_chip(user))
+
+    pick_chip(user).set_value(False)  # what its ✕ does
+    await asyncio.sleep(0.05)
+
+    assert menu.value is False
+    assert not pick_chip(user).visible

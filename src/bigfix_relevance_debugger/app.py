@@ -50,6 +50,8 @@ from bigfix_relevance_debugger.analysis import (
     DIALECT_MODES,
     SESSION,
     AnalysisView,
+    BadgeView,
+    analysis_badges,
     editor_decorations,
     missing_fix_reason,
     suggestion_fix,
@@ -274,10 +276,50 @@ body.body--dark { background: #121212; }
 .bfrd-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 /* Translucent, so the picked answer reads in light and dark mode alike. */
 .bfrd-picked { background: rgba(25, 118, 210, .22); font-weight: bold; }
+/* Badge hints (tooltip and click popup): wrap long text into a readable column. */
+.bfrd-hint { max-width: 28rem; white-space: normal; }
+/* A click shows the hint in a popup while the pointer is still over the badge:
+   hide the tooltip then, or it covers the popup. Needs :has() (Chromium 105,
+   Safari 15.4); without it the tooltip just overlaps the popup. */
+body:has(.q-menu .bfrd-hint) .q-tooltip { display: none; }
 /* The zoom buttons set --bfrd-zoom. Inside the layout, not on <html>: Quasar
    measures the header to place the page, and zoom on <html> throws that off. */
 .nicegui-content, .q-header > *, .q-drawer__content { zoom: var(--bfrd-zoom, 1); }
 """
+
+PICK_HINT = "Picked in the answer summary; click the row again or \u2715 to show all"
+SESSION_HINT = (
+    "Session relevance: evaluated by this BigFix deployment's server, not on an endpoint."
+)
+
+
+def add_hint(element: ui.element, text: str) -> ui.element:
+    """Show ``text`` in a tooltip on hover, and in a popup on click.
+
+    For badges with no click action of their own: hover doesn't exist on a
+    touch screen, so a click shows the same text, and a second click hides
+    it. The click handler toggles the popup (``no-parent-event`` stops QMenu
+    opening itself), so the page tests can click and see it.
+    """
+    with element:
+        ui.tooltip(text).classes("bfrd-hint")
+        with ui.menu().props("no-parent-event") as popup:
+            ui.label(text).classes("q-pa-sm bfrd-hint")
+    element.on("click", popup.toggle)
+    return element.classes("cursor-pointer")
+
+
+def hinted_chip(badge: BadgeView) -> ui.chip:
+    """An analysis badge as a chip, its hint on hover and click."""
+    chip = (
+        ui.chip(badge.label, icon=badge.icon, color=badge.color or "primary")
+        # QChip emits click only when clickable.
+        .props("dense clickable" + (" outline" if badge.outline else ""))
+        .mark(f"badge-{badge.key}")
+    )
+    add_hint(chip, badge.hint)
+    return chip
+
 
 _OUTCOME_COLOURS = {
     "count": "positive",
@@ -344,7 +386,11 @@ _RESULTS_BODY_SLOT = r"""
             :color="props.row.ok ? 'positive' : 'negative'" />
     <span v-else-if="col.name === 'preview'" class="bfrd-mono">{{ col.value }}</span>
     <span v-else-if="col.name === 'host' && props.row.dialect === 'session'">
-      {{ col.value }} <q-badge outline color="primary" label="session" />
+      {{ col.value }}
+      <q-badge outline color="primary" label="session" class="cursor-pointer">
+        <q-tooltip>@SESSION_HINT@</q-tooltip>
+        <q-menu><div class="q-pa-sm bfrd-hint">@SESSION_HINT@</div></q-menu>
+      </q-badge>
     </span>
     <span v-else>{{ col.value }}</span>
   </q-td>
@@ -366,7 +412,7 @@ _RESULTS_BODY_SLOT = r"""
     <pre v-if="props.row.raw" class="text-xs q-ma-none" style="white-space: pre-wrap">{{ props.row.raw }}</pre>
   </q-td>
 </q-tr>
-"""
+""".replace("@SESSION_HINT@", SESSION_HINT)
 
 # Answer summary: one row per distinct answer, from tally_table_row(), already
 # in display order (most systems first; no answers and errors last). Clicking
@@ -638,10 +684,10 @@ async def root() -> None:
             ui.label("Results by system").classes("text-subtitle1").mark("results-title")
             pick_chip = (
                 ui.chip(icon="filter_alt", removable=True)
-                .props("dense outline color=primary")
+                .props("dense outline clickable color=primary")
                 .mark("results-pick")
-                .tooltip("Picked in the answer summary; click the row again or ✕ to show all")
             )
+            add_hint(pick_chip, PICK_HINT)
             pick_chip.set_visibility(False)
             results_filter = (
                 ui.input(placeholder="Filter by answer or error text")
@@ -789,15 +835,8 @@ async def root() -> None:
 
         analysis_row.clear()
         with analysis_row:
-            ui.chip(f"dialect: {view.dialect}", icon="translate").props("outline dense")
-            if view.type_summary:
-                ui.chip(f"type: {view.type_summary}", icon="category").props("outline dense")
-            for message in view.type_errors:
-                ui.chip(message, icon="error", color="negative").props("outline dense")
-            ui.chip(f"complexity: {view.complexity_score:g}", icon="speed").props("outline dense")
-            ui.chip(f"cost: {view.evaluation_cost:g}", icon="payments").props("outline dense")
-            for name in view.costly_inspectors:
-                ui.chip(name, icon="warning", color="warning").props("dense")
+            for badge in analysis_badges(view):
+                hinted_chip(badge)
 
         findings_box.clear()
         shown = [f for f in view.findings if f.code != "parse-error"]
@@ -1844,12 +1883,14 @@ def _breakdown_table(
             cells.append(level_cell)
             cells.append(ui.label(lr.count_text).classes(row_classes))
             with ui.row().classes(f"items-center gap-1 {row_classes}") as outcome_cell:
-                ui.badge(
+                outcome = ui.badge(
                     lr.filtered.outcome, color=_OUTCOME_COLOURS.get(lr.filtered.outcome)
-                ).tooltip(lr.filtered.error or _OUTCOME_HINTS.get(lr.filtered.outcome, ""))
+                ).mark("breakdown-outcome")
+                add_hint(outcome, lr.filtered.error or _OUTCOME_HINTS.get(lr.filtered.outcome, ""))
                 if lr.is_first_failure:
-                    ui.icon("arrow_back", color="negative").mark("first-failure").tooltip(
-                        "first level that goes empty / not evaluable"
+                    add_hint(
+                        ui.icon("arrow_back", color="negative").mark("first-failure"),
+                        "first level that goes empty / not evaluable",
                     )
             cells.append(outcome_cell)
             span = (lr.level.start, lr.level.end)

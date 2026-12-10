@@ -16,7 +16,8 @@ A small browser GUI for BigFix **client and session relevance**:
    including "Replace `x` with `y`" for a misspelled inspector.
    **Live static analysis** alongside: parse errors with line and column,
    dialect, type check, one-click "did you mean" fixes and **Fix all safe
-   issues**, complexity score, evaluation cost and costly inspectors. The
+   issues**, complexity score, evaluation cost and costly inspectors, each
+   badge explaining itself for the relevance typed on hover or click. The
    findings' "did you mean" buttons stay beside the editor's quick fixes:
    they are visible without hovering and replace every use of the name at
    once, where a quick fix replaces the one you hovered. Uses
@@ -325,7 +326,9 @@ a specific target, select only that one.
 
 1. `uvx bigfix-relevance-debugger`
 2. Type `name of operating system`. Live analysis shows a clean parse, the
-   type `singular string` and a low complexity score.
+   type `singular string` and a low complexity score. Hover or click any
+   badge for more: the platforms it runs on, what singular means, what drives
+   the score.
 3. Open the side panel from the header (it reads e.g. `5 systems`), untick
    every **Inventory** host with the table's header checkbox, then tick
    **Container**, keep image `debian:11` and Arch `auto`, set qna

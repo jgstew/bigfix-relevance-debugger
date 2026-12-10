@@ -19,6 +19,7 @@ from bigfix_relevance_analyzer import (
     client_platforms,
     dialect_fit,
     lint_text,
+    lookup,
 )
 
 CLIENT = "client"
@@ -114,6 +115,20 @@ class LevelView:
 
 
 @dataclass(frozen=True)
+class CostRuleView:
+    """One inspector family the analyzer charges evaluation cost for."""
+
+    label: str
+    """The analyzer's name for the family, e.g. ``"hashing"``."""
+    why: str
+    """The analyzer's one line on what the engine does."""
+    cost: float
+    """What it adds to ``evaluation_cost`` in the dialect analysed."""
+    platforms: tuple[str, ...]
+    """Client platforms that define the family's inspectors, sorted."""
+
+
+@dataclass(frozen=True)
 class AnalysisView:
     text: str
     parse_error: ParseErrorView | None
@@ -128,14 +143,25 @@ class AnalysisView:
     ``"client"``. The editor's language server is forced to the same."""
     type_summary: str | None
     """E.g. ``"singular string"``; None when the text did not parse."""
+    type_plurality: str | None
+    """``"singular"``, ``"plural"`` or ``"unknown"``; None when the text did not parse."""
+    type_names: tuple[str, ...]
+    """The types it can evaluate to, sorted; empty when unknown."""
     type_errors: tuple[str, ...]
     platforms: tuple[str, ...]
     """Client platforms the expression's inspectors exist on (``"debian"``,
     ``"macos"``, ``"rhel"``, ``"ubuntu"``, ``"windows"``), sorted. Empty when
     the text did not parse."""
+    unknown_names: tuple[str, ...]
+    """Names no inspector dump defines (the analyzer's ``unknown_references``)."""
     complexity_score: float
     evaluation_cost: float
+    complexity_drivers: tuple[tuple[str, float], ...]
+    """The analyzer's weighted contributions to ``complexity_score``, largest
+    first, by metric name (``"token_count"``, ``"evaluation_cost"``, ...)."""
     costly_inspectors: tuple[str, ...]
+    cost_rules: tuple[CostRuleView, ...]
+    """One per entry of ``costly_inspectors``, same order."""
     findings: tuple[FindingView, ...]
     autofix: AutofixView | None
     """None when the analyzer has no safe fix for the statement."""
@@ -260,6 +286,11 @@ def _autofix_view(text: str, offset: int, findings: tuple[Finding, ...]) -> Auto
     )
 
 
+def _rule_platforms(anchors: tuple[str, ...]) -> tuple[str, ...]:
+    """Client platforms defining any inspector a cost rule names."""
+    return tuple(sorted({p for name in anchors for i in lookup(name) for p in i.platforms}))
+
+
 def summarize(text: str, mode: str = AUTO) -> AnalysisView:
     """Analyze and lint ``text``, and decide which dialects to run it as.
 
@@ -313,6 +344,7 @@ def summarize(text: str, mode: str = AUTO) -> AnalysisView:
         reason = None
 
     complexity = analysis.complexity
+    value = check.value if check is not None else None
     return AnalysisView(
         text=text,
         parse_error=parse_error,
@@ -320,18 +352,219 @@ def summarize(text: str, mode: str = AUTO) -> AnalysisView:
         run_dialects=run_dialects,
         dialect_reason=dialect_reason,
         lint_dialect=dialect.value,
-        type_summary=None if check is None else check.value.describe(),
+        type_summary=None if value is None else value.describe(),
+        type_plurality=None if value is None else value.plurality.value,
+        type_names=() if value is None else tuple(sorted(value.types or ())),
         type_errors=type_errors,
         platforms=platforms,
+        unknown_names=analysis.unknown_references,
         complexity_score=complexity.score,
         evaluation_cost=complexity.evaluation_cost,
+        complexity_drivers=tuple(complexity.contributions),
         costly_inspectors=tuple(complexity.costly_inspectors),
+        cost_rules=tuple(
+            CostRuleView(
+                label=rule.label,
+                why=rule.why,
+                cost=rule.cost_for(analysis.dialect),
+                platforms=_rule_platforms(rule.anchors),
+            )
+            for rule in analysis.cost_rules
+        ),
         findings=tuple(_finding_view(text, offset, f) for f in findings),
         autofix=_autofix_view(text, offset, findings),
         levels=levels,
         can_breakdown=reason is None,
         breakdown_disabled_reason=reason,
     )
+
+
+# --- badges ------------------------------------------------------------------------
+
+BADGE_LABEL_MAX = 60
+"""Longest badge text before it is cut short; the hint carries the rest."""
+
+_METRIC_WORDS = {
+    "token_count": "length",
+    "max_paren_depth": "nesting",
+    "boolean_operators": "and/or/not",
+    "of_count": "'of's",
+    "max_of_chain": "longest 'of' chain",
+    "whose_clauses": "'whose' filters",
+    "unfiltered_tuple_commas": "unfiltered tuple items",
+    "max_unfiltered_tuple_commas": "widest unfiltered tuple",
+    "conditional_branches": "if/then/else",
+    "max_conditional_depth": "nested ifs",
+    "iteration_keywords": "it/item references",
+    "semicolon_clauses": "; clauses",
+    "string_literals": "strings",
+    "unique_identifiers": "distinct names",
+    "error_tokens": "unreadable text",
+    "evaluation_cost": "evaluation cost",
+}
+"""Plain words for the analyzer's ``RelevanceComplexity`` metric names."""
+
+
+@dataclass(frozen=True)
+class BadgeView:
+    """One chip of the analysis row: short text, and a hint that says more."""
+
+    key: str
+    """What it is about: ``"dialect"``, ``"type"``, ``"type-error"``,
+    ``"complexity"``, ``"cost"`` or ``"costly"``."""
+    label: str
+    icon: str
+    color: str | None
+    """A Quasar colour, or None for the default."""
+    hint: str
+    """Shown on hover, and on click where hover doesn't work."""
+    outline: bool = True
+
+
+def short_label(text: str, limit: int = BADGE_LABEL_MAX) -> str:
+    """``text``, cut at a word with an ellipsis when longer than ``limit``."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0] or text[:limit]
+    return cut.rstrip(" ,;:") + "\u2026"
+
+
+EMPTY_DIALECT_HINT = "Type relevance to see which dialect it runs as and where it runs."
+
+
+def _num(value: float) -> str:
+    """A score for display: one decimal at most."""
+    return f"{round(value, 1):g}"
+
+
+def _platforms_exact(view: AnalysisView) -> bool:
+    """Whether ``view.platforms`` was narrowed by every part of the statement.
+
+    The analyzer counts a part it couldn't place as running everywhere, so
+    an unknown name, an unknown type or a type error leaves the platforms a
+    superset. An approximation until the analyzer says so itself
+    (jgstew/bigfix-relevance-analyzer#276).
+    """
+    return (
+        not view.unknown_names
+        and not view.type_errors
+        and view.type_plurality not in (None, "unknown")
+        and bool(view.type_names)
+    )
+
+
+def _platform_sentence(view: AnalysisView) -> str:
+    names = ", ".join(view.platforms)
+    if not _platforms_exact(view):
+        return (
+            f"Its known inspectors exist on {names}; the analyzer couldn't place every "
+            "part of it, so it may run on fewer."
+        )
+    if len(view.platforms) == 1:
+        return f"Runs on {names} only, the one client platform with every inspector it uses."
+    return f"Runs on {names}: the client platforms with every inspector it uses."
+
+
+def _dialect_hint(view: AnalysisView) -> str:
+    if not view.text.strip():
+        return EMPTY_DIALECT_HINT
+    if view.dialect_mode == AUTO:
+        parts = [f"Auto: runs as {view.dialect} relevance, since {view.dialect_reason}."]
+    else:
+        parts = [f"Picked in the Dialect picker: runs as {view.dialect} relevance."]
+    if SESSION in view.run_dialects:
+        parts.append("Session relevance is evaluated by each configured BigFix server.")
+    if CLIENT in view.run_dialects:
+        if view.platforms:
+            parts.append(_platform_sentence(view))
+        elif view.parse_error is not None:
+            parts.append("It doesn't parse, so which client platforms it runs on is unknown.")
+    return " ".join(parts)
+
+
+_PLURALITY_HINTS = {
+    "singular": "exactly one value; it is an error when there is none.",
+    "plural": "zero or more values; none is an empty answer, not an error.",
+}
+
+
+def _type_hint(view: AnalysisView) -> str:
+    plurality = view.type_plurality or "unknown"
+    count = _PLURALITY_HINTS.get(plurality, "an unknown number of values.")
+    parts = [f"Evaluates to {count}"]
+    if view.type_names:
+        parts.append(f"Type: {' or '.join(view.type_names)}.")
+    else:
+        parts.append("The analyzer can't tell its type.")
+    if view.type_errors:
+        parts.append("That is as far as the analyzer can tell: it found type errors.")
+    elif (
+        CLIENT in view.run_dialects and plurality == "singular" and view.type_names == ("boolean",)
+    ):
+        parts.append("A singular boolean can be used as applicability relevance.")
+    return " ".join(parts)
+
+
+def _metric(name: str) -> str:
+    return _METRIC_WORDS.get(name, name.replace("_", " "))
+
+
+def _complexity_hint(view: AnalysisView, top: int = 3) -> str:
+    hint = "Readability plus evaluation cost, as the analyzer scores it; higher is worse."
+    if view.complexity_drivers:
+        drivers = ", ".join(f"{_metric(n)} {_num(v)}" for n, v in view.complexity_drivers[:top])
+        hint += f" Most of it here: {drivers}."
+    return hint
+
+
+def _cost_hint(view: AnalysisView) -> str:
+    hint = "What it costs the engine to evaluate, apart from how hard it is to read."
+    if not view.cost_rules:
+        return hint + " No inspector here is known to be expensive."
+    # The analyzer gives a rule's cost per use, not how many uses it charged.
+    each = ", ".join(f"{r.label} ({_num(r.cost)} each)" for r in view.cost_rules)
+    return f"{hint} From: {each}."
+
+
+def _costly_hint(view: AnalysisView, rule: CostRuleView) -> str:
+    hint = f"{rule.label}: {rule.why}. Each use costs {_num(rule.cost)} here."
+    if rule.platforms and CLIENT in view.run_dialects:
+        hint += f" Its inspectors exist on {', '.join(rule.platforms)}."
+    return hint
+
+
+def analysis_badges(view: AnalysisView) -> tuple[BadgeView, ...]:
+    """The analysis row's chips for ``view``, in display order, each with its hint."""
+    badges = [
+        BadgeView("dialect", f"dialect: {view.dialect}", "translate", None, _dialect_hint(view))
+    ]
+    if view.type_summary:
+        badges.append(
+            BadgeView("type", f"type: {view.type_summary}", "category", None, _type_hint(view))
+        )
+    badges.extend(
+        BadgeView("type-error", short_label(message), "error", "negative", message)
+        for message in view.type_errors
+    )
+    badges.append(
+        BadgeView(
+            "complexity",
+            f"complexity: {_num(view.complexity_score)}",
+            "speed",
+            None,
+            _complexity_hint(view),
+        )
+    )
+    badges.append(
+        BadgeView("cost", f"cost: {_num(view.evaluation_cost)}", "payments", None, _cost_hint(view))
+    )
+    badges.extend(
+        BadgeView(
+            "costly", rule.label, "warning", "warning", _costly_hint(view, rule), outline=False
+        )
+        for rule in view.cost_rules
+    )
+    return tuple(badges)
 
 
 def _fixes(view: AnalysisView) -> list[SuggestionFix]:
