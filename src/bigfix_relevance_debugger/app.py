@@ -41,7 +41,7 @@ except ImportError as exc:  # iOS/Android installs leave NiceGUI out (pyproject.
         "mobile apps use bigfix_relevance_debugger.bridge"
     ) from exc
 from nicegui import background_tasks, ui
-from nicegui.events import GenericEventArguments, ValueChangeEventArguments
+from nicegui.events import GenericEventArguments, KeyEventArguments, ValueChangeEventArguments
 
 from bigfix_relevance_debugger import __version__
 from bigfix_relevance_debugger.analysis import (
@@ -94,6 +94,7 @@ from bigfix_relevance_debugger.evaluation import (
     results_row_details,
     results_summary,
     results_table_row,
+    results_tsv,
     run_breakdown,
     session_result_to_dict,
     session_row_wanted,
@@ -106,6 +107,7 @@ from bigfix_relevance_debugger.evaluation import (
     waits_for_inventory,
 )
 from bigfix_relevance_debugger.log_bridge import attach, detach
+from bigfix_relevance_debugger.zoom import DEFAULT_ZOOM, zoom_key, zoom_label, zoom_step
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +195,31 @@ _log_level = logging.INFO
 # (./remote_clients.toml, ~/.bigfix/remote_clients.toml, the all-users config
 # dir), so this app and the bigfix-remote-client-relevance CLI share one file.
 _inventory_path: Path | None = None
+# Set by main(): whether the page is in the native window, which has no zoom
+# keys of its own on macOS. A browser tab has them, so the page adds none there.
+_native = False
+MAC = sys.platform == "darwin"
+
+# Copying waits for the server, and WebKit only lets a click write the
+# clipboard while it is still being handled. So the click hands the clipboard
+# a promise of the text, then asks the server, whose answer
+# (fulfil_clipboard) keeps the promise.
+_COPY_CLICK_JS = """(...args) => {
+  const text = new Promise((resolve) => { window.bfrdClipboard = resolve; });
+  const write = window.ClipboardItem && navigator.clipboard && navigator.clipboard.write
+    ? navigator.clipboard.write([new ClipboardItem({
+        "text/plain": text.then((t) => new Blob([t], {type: "text/plain"})),
+      })])
+    : text.then((t) => navigator.clipboard.writeText(t));
+  write.catch((e) => console.error("copy failed", e));
+  emit(...args);
+}"""
+
+
+def fulfil_clipboard(text: str) -> None:
+    """Give the copy button's pending clipboard write its text."""
+    ui.run_javascript(f"window.bfrdClipboard && window.bfrdClipboard({json.dumps(text)})")
+
 
 _CSS = """
 body.body--light { background: #fafafa; }
@@ -201,6 +228,9 @@ body.body--dark { background: #121212; }
 .bfrd-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 /* Translucent, so the picked answer reads in light and dark mode alike. */
 .bfrd-picked { background: rgba(25, 118, 210, .22); font-weight: bold; }
+/* The zoom buttons set --bfrd-zoom. Inside the layout, not on <html>: Quasar
+   measures the header to place the page, and zoom on <html> throws that off. */
+.nicegui-content, .q-header > *, .q-drawer__content { zoom: var(--bfrd-zoom, 1); }
 """
 
 _OUTCOME_COLOURS = {
@@ -252,6 +282,8 @@ _RESULTS_HEADER_SLOT = r"""
 """
 
 # Answers come from the endpoint: interpolate ({{ }}), never v-html.
+# The copy button writes in the click itself (WebKit allows no later write);
+# templates only see a few globals, so it reaches the window as the event's view.
 _RESULTS_BODY_SLOT = r"""
 <q-tr :props="props" :class="props.row.ok ? '' : 'text-negative'">
   <q-td auto-width>
@@ -272,6 +304,11 @@ _RESULTS_BODY_SLOT = r"""
 </q-tr>
 <q-tr v-show="props.expand" :props="props">
   <q-td colspan="100%">
+    <q-btn v-if="props.row.copy" class="float-right" size="sm" flat round dense icon="content_copy"
+           @click="(e) => e.view.navigator.clipboard.writeText(props.row.copy)
+             .then(() => $q.notify({message: 'Copied', timeout: 1000}))">
+      <q-tooltip>Copy {{ props.row.ok ? 'the answers' : 'the error' }}</q-tooltip>
+    </q-btn>
     <div class="bfrd-mono" style="white-space: pre-wrap">{{ props.row.answers }}</div>
     <div class="text-caption opacity-70">
       {{ props.row.status }} · types: {{ props.row.types || '-' }} · {{ props.row.detail }}
@@ -425,6 +462,40 @@ async def root() -> None:
         ui.label(TITLE).classes("text-h6")
         ui.label(f"v{__version__}").classes("text-caption opacity-70")
         ui.space()
+        page_zoom = ui.query("html")
+        zoom_level = DEFAULT_ZOOM
+
+        def set_zoom(direction: int) -> None:
+            nonlocal zoom_level
+            zoom_level = zoom_step(zoom_level, direction)
+            page_zoom.style(f"--bfrd-zoom: {zoom_level}")
+            zoom_reset.set_text(zoom_label(zoom_level))
+
+        with ui.row().classes("items-center gap-0 no-wrap"):
+            ui.button(icon="zoom_out", on_click=lambda: set_zoom(-1)).props(
+                "flat dense round color=white"
+            ).mark("zoom-out").tooltip("Zoom out")
+            zoom_reset = (
+                ui.button(zoom_label(zoom_level), on_click=lambda: set_zoom(0))
+                .props("flat dense no-caps color=white")
+                .mark("zoom-reset")
+                .tooltip("Reset the zoom")
+            )
+            ui.button(icon="zoom_in", on_click=lambda: set_zoom(1)).props(
+                "flat dense round color=white"
+            ).mark("zoom-in").tooltip("Zoom in")
+        if _native:
+
+            def on_key(e: KeyEventArguments) -> None:
+                if not e.action.keydown:
+                    return
+                m = e.modifiers
+                direction = zoom_key(e.key.name, meta=m.meta, ctrl=m.ctrl, mac=MAC)
+                if direction is not None:
+                    set_zoom(direction)
+
+            # ignore=[]: the editor has focus most of the time.
+            ui.keyboard(on_key, ignore=[]).mark("zoom-keys")
         # Always in view, so the count shows whether the side panel is open or not.
         targets_toggle = (
             ui.button(icon="dns").props("flat no-caps color=white").mark("targets-toggle")
@@ -465,6 +536,13 @@ async def root() -> None:
             cancel_button.disable()
             export_button = ui.button("Export JSON", icon="download").props("flat").mark("export")
             export_button.disable()
+            copy_button = (
+                ui.button("Copy", icon="content_copy")
+                .props("flat")
+                .mark("copy-results")
+                .tooltip("Copy the results shown, tab-separated, to paste into a spreadsheet")
+            )
+            copy_button.disable()
             clear_button = (
                 ui.button("Clear", icon="clear_all")
                 .props("flat")
@@ -782,6 +860,7 @@ async def root() -> None:
         breakdown_button.set_enabled(not running and state.view.can_breakdown)
         cancel_button.set_enabled(running)
         export_button.set_enabled(not running and bool(state.rows))
+        copy_button.set_enabled(bool(state.rows))
         clear_button.set_enabled(not running and (bool(state.rows) or has_breakdown()))
         reason = state.view.breakdown_disabled_reason
         breakdown_reason.set_text(reason if reason and state.view.text.strip() else "")
@@ -1450,6 +1529,14 @@ async def root() -> None:
     breakdown_button.on_click(breakdown)
     cancel_button.on_click(cancel)
     export_button.on_click(export)
+
+    def copy_results() -> None:
+        # What the table shows, in its order: the search and the pick apply.
+        order = visible_results(state.rows, state.filter_text, state.pick)
+        fulfil_clipboard(results_tsv(state.rows, order))
+        ui.notify(f"Copied {len(order)} result" + ("" if len(order) == 1 else "s"))
+
+    copy_button.on("click", copy_results, js_handler=_COPY_CLICK_JS)
     clear_button.on_click(clear_all)
 
     # --- activity log -------------------------------------------------------------
@@ -1817,7 +1904,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    global _log_level, _inventory_path
+    global _log_level, _inventory_path, _native
     args = build_parser().parse_args(argv)
     _log_level = logging.DEBUG if args.verbose else logging.INFO
     _inventory_path = args.inventory
@@ -1841,8 +1928,13 @@ def main(argv: list[str] | None = None) -> None:
         "reload": False,
         "show_welcome_message": True,
     }
+    _native = native
     if native:
         kwargs["window_size"] = WINDOW_SIZE
+        # pywebview turns both off by default, so answers couldn't be selected
+        # to copy and pinch or Ctrl+wheel couldn't zoom (issue 50).
+        nicegui_app.native.window_args["text_select"] = True
+        nicegui_app.native.window_args["zoomable"] = True
         # The favicon doesn't reach the macOS Dock or the Windows taskbar, which
         # show Python's icon unless pywebview is given one in a format it reads.
         icon = WINDOW_ICONS.get(sys.platform, LOGO.with_suffix(".png"))

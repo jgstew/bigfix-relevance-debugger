@@ -9,9 +9,11 @@ orchestrator against fakes.
 from __future__ import annotations
 
 import asyncio
+import csv
 import dataclasses
 import functools
 import heapq
+import io
 import logging
 import re
 from collections import OrderedDict
@@ -1426,7 +1428,45 @@ def results_row_details(row: ResultRow) -> Cells:
         "detail": row.detail_text,
         "error": row.error,
         "raw": row.raw_qna_output,
+        "copy": result_copy_text(row),
     }
+
+
+def result_copy_text(row: ResultRow) -> str:
+    """What a row's copy button copies: the answers verbatim, one per line, or the error."""
+    if not row.ok:
+        return row.error or row.status
+    return "\n".join(row.answers)
+
+
+_TSV_HEADER = ("Target", "Dialect", "Status", "Count", "Answers", "Error", "Platform", "qna", "ms")
+
+
+def results_tsv(rows: Sequence[ResultRow], order: Sequence[int]) -> str:
+    """The rows at ``order`` as tab-separated text that pastes into a spreadsheet.
+
+    A cell with several answers keeps them one per line, quoted, so it pastes
+    as one cell.
+    """
+    out = io.StringIO()
+    writer = csv.writer(out, dialect="excel-tab", lineterminator="\n")
+    writer.writerow(_TSV_HEADER)
+    for i in order:
+        row = rows[i]
+        writer.writerow(
+            (
+                row.display_host,
+                row.dialect,
+                row.status,
+                row.answer_count,
+                "\n".join(row.answers),
+                row.error or "",
+                row.platform_text,
+                row.qna_version_text,
+                "" if row.elapsed_ms is None else row.elapsed_ms,
+            )
+        )
+    return out.getvalue()
 
 
 def _plural(n: int, word: str) -> str:
