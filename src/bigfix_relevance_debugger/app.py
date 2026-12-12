@@ -1810,9 +1810,9 @@ async def root() -> None:
     inventory_task = asyncio.create_task(load_inventory())
     client.on_delete(inventory_task.cancel)
 
-    # The text the page opens with: its analysis, and the editor's squiggles.
+    # The text the page opens with. Its squiggles go out when the browser's
+    # editor is ready (RelevanceEditor's lspReady), as after any remount.
     reanalyze()
-    refresh_editor()
 
 
 # Two tabs opened on a first run must not both run discovery; the second

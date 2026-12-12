@@ -560,17 +560,14 @@ async def test_the_default_relevance_is_analyzed_on_load(default_editor, user):
 
 
 async def test_the_opening_text_reaches_the_editors_language_server(user, monkeypatch):
-    # Squiggles for what the page opens with, before any edit. A default
-    # with a finding shows it; the real default has none.
+    # Squiggles for what the page opens with, before any edit: they go out
+    # when the browser's editor says it is ready. A default with a finding
+    # shows it; the real default has none.
     monkeypatch.setattr(app_module, "DEFAULT_RELEVANCE", "name of operating sytem")
-    calls: list[tuple] = []
-    monkeypatch.setattr(
-        app_module.RelevanceEditor,
-        "run_method",
-        lambda self, name, *args, **_: calls.append((name, *args)),
-    )
-
     await user.open("/")
+    calls = record_editor_calls(user)
+
+    user.find(marker="editor").trigger("lspReady")
 
     await wait_for(lambda: published(calls))
     [params] = published(calls)
