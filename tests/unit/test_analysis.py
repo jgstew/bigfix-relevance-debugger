@@ -786,3 +786,22 @@ def test_cost_rules_are_in_costly_inspectors_order():
 
     assert tuple(r.label for r in view.cost_rules) == view.costly_inspectors
     assert len(view.cost_rules) >= 2
+
+
+def test_default_relevance_is_a_universal_demo():
+    """Issue 57: the editor opens with a statement every target can run.
+
+    Both dialects, no OS restriction (so auto-targeting skips nothing), clean,
+    and compound enough to break down.
+    """
+    from bigfix_relevance_debugger.evaluation import EVERY_ANALYZER_PLATFORM
+
+    view = summarize(analysis.DEFAULT_RELEVANCE)
+
+    assert view.parse_error is None
+    assert view.findings == ()
+    assert view.type_errors == ()
+    assert view.run_dialects == ("session", "client")
+    assert set(view.platforms) >= EVERY_ANALYZER_PLATFORM
+    assert view.can_breakdown is True
+    assert len(view.levels) > 1

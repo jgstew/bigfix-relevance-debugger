@@ -47,6 +47,7 @@ from bigfix_relevance_debugger import __version__
 from bigfix_relevance_debugger.analysis import (
     AUTO,
     CLIENT,
+    DEFAULT_RELEVANCE,
     DIALECT_MODES,
     SESSION,
     AnalysisView,
@@ -104,6 +105,7 @@ from bigfix_relevance_debugger.evaluation import (
     results_tsv,
     run_breakdown,
     running_images,
+    session_config_problem,
     session_result_to_dict,
     session_row_wanted,
     settle_password,
@@ -182,18 +184,6 @@ def name_window_process() -> None:
 
 
 name_window_process()
-
-EXAMPLES = {
-    "name of operating system": "name of operating system",
-    "files bigger than 1000 bytes in /etc": (
-        'names of files whose (size of it > 1000) of folder "/etc"'
-    ),
-    "same, missing folder": 'names of files whose (size of it > 1000) of folder "/nope"',
-    "typo (lint finding)": "name of operating sytem",
-    "parse error": "name of (operating system",
-    "session: computers by name": "names of bes computers",
-    "either dialect": "now",
-}
 
 _DIALECT_LABELS = {mode: mode.capitalize() for mode in DIALECT_MODES}
 
@@ -602,16 +592,8 @@ async def root() -> None:
 
     # --- main: editor, analysis, results ---------------------------------------
     with ui.column().classes("w-full gap-2"):
-        with ui.row().classes("w-full items-center"):
-            ui.label("Relevance").classes("text-subtitle1")
-            ui.space()
-            example = ui.select({v: k for k, v in EXAMPLES.items()}, label="Examples").classes(
-                "w-72"
-            )
-
-        code = RelevanceEditor("", line_wrapping=True).classes("w-full h-40 border")
+        code = RelevanceEditor(DEFAULT_RELEVANCE, line_wrapping=True).classes("w-full h-40 border")
         code.mark("editor")
-        example.on_value_change(lambda e: e.value and code.set_value(e.value))
 
         parse_banner = ui.label().classes("text-negative bfrd-mono")
         analysis_row = ui.row().classes("items-center gap-2")
@@ -1008,6 +990,7 @@ async def root() -> None:
             discoverable=discoverable(),
             # Only asked when session relevance runs: it reads the config.
             session_servers=expected_session_results() if session else 1,
+            session_problem=session_config_problem() if session else None,
             platforms=state.view.platforms,
             targeting=state.targeting,
         )
@@ -1114,10 +1097,12 @@ async def root() -> None:
                 targets = build_targets(state.form, inventory.targets, state.image_arches)
             except NoTargetsError as exc:
                 problem, targets = exc, []
-                # Client-only relevance and no client target configured at all:
-                # discover some first. With session too, run what is configured.
+                # No client target configured at all: discover some first, unless
+                # session relevance runs on a BigFix server (then run what is
+                # configured). With no server it yields only its config row.
+                serves = session and session_config_problem() is None
                 if needs_discovery(
-                    state.form, inventory.targets, discoverable=discoverable(), session=session
+                    state.form, inventory.targets, discoverable=discoverable(), session=serves
                 ):
                     where = await discover_now()
                     try:
@@ -1825,6 +1810,8 @@ async def root() -> None:
     inventory_task = asyncio.create_task(load_inventory())
     client.on_delete(inventory_task.cancel)
 
+    # The text the page opens with. Its squiggles go out when the browser's
+    # editor is ready (RelevanceEditor's lspReady), as after any remount.
     reanalyze()
 
 

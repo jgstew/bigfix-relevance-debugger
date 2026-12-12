@@ -594,6 +594,7 @@ def preview_targets(
     client: bool = True,
     session: bool = False,
     session_servers: int = 1,
+    session_problem: str | None = None,
     discoverable: bool = False,
     platforms: Sequence[str] = (),
     targeting: str = TARGETING_AUTO,
@@ -605,6 +606,10 @@ def preview_targets(
     ``session``, having none selected isn't a problem either (the run goes
     ahead as session only), but a selected target with a bad field still is.
     ``session_servers`` is ``expected_session_results()``, as progress uses.
+    ``session_problem`` is :func:`session_config_problem`: with no BigFix
+    server, session relevance would only yield the ``config`` row, so having
+    no client target is the problem it is for client relevance alone (and
+    discovery runs as it would for client relevance).
     ``discoverable`` is as for :func:`needs_discovery`. ``platforms`` and
     ``targeting`` narrow the targets as :func:`auto_target`, as the run does.
     """
@@ -615,12 +620,16 @@ def preview_targets(
     try:
         targets = build_targets(form, inventory, image_arches)
     except NoTargetsError as exc:
-        if needs_discovery(form, inventory, discoverable=discoverable, session=session):
+        serves = session and session_problem is None
+        if needs_discovery(form, inventory, discoverable=discoverable, session=serves):
+            # No "+ BigFix server" when there is none to run on.
             return TargetPreview(
-                systems=0, discovers=True, session=session, session_servers=session_servers
+                systems=0, discovers=True, session=serves, session_servers=session_servers
             )
-        if session:
+        if serves:
             return TargetPreview(systems=0, session=True, session_servers=session_servers)
+        if session:
+            return TargetPreview(systems=0, problem=f"{exc} {session_problem}")
         return TargetPreview(systems=0, problem=str(exc))
     except TargetFormError as exc:
         return TargetPreview(
@@ -1163,6 +1172,19 @@ class SessionClients:
         count = client.result_count()
         return len(client.connections) if count is None else count
 
+    def problem(self, opts: EvalOptions | None = None) -> str | None:
+        """Why a run would yield only the ``config`` row (no BigFix server), else None.
+
+        As :meth:`expected`: builds a client if there is none yet, but doesn't
+        retry a config that failed.
+        """
+        if self._clients:
+            return None
+        if self._problem is not None:
+            return self._problem
+        built = self._build(opts or EvalOptions())
+        return built if isinstance(built, str) else None
+
     @asynccontextmanager
     async def lease(self, opts: EvalOptions) -> AsyncIterator[AsyncSessionRelevanceClient | str]:
         """The client to run on, kept open until the block ends; else what's wrong."""
@@ -1230,6 +1252,14 @@ def expected_session_results(
     count (the run corrects it), and 1 for the ``config`` row.
     """
     return (clients or session_clients()).expected(opts)
+
+
+def session_config_problem(
+    clients: SessionClients | None = None, opts: EvalOptions | None = None
+) -> str | None:
+    """Why session relevance has no BigFix server to run on (the ``config``
+    row's message), or None when one is configured."""
+    return (clients or session_clients()).problem(opts)
 
 
 async def stream_session(

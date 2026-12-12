@@ -31,6 +31,7 @@ from bigfix_relevance_debugger import evaluation
 from bigfix_relevance_debugger.analysis import summarize
 from bigfix_relevance_debugger.evaluation import (
     NO_ANSWERS,
+    NO_SESSION_CONFIG,
     PREVIEW_CHARS,
     SESSION_CONNECT_TIMEOUT_S,
     SESSION_HOST_UNKNOWN,
@@ -70,6 +71,7 @@ from bigfix_relevance_debugger.evaluation import (
     results_table_row,
     results_tsv,
     run_breakdown,
+    session_config_problem,
     session_evaluation,
     session_result_to_dict,
     session_row_wanted,
@@ -1926,6 +1928,18 @@ def test_expected_session_results_with_a_broken_config_is_the_config_row():
     assert expected_session_results(session_clients(loads=[ConfigError("bad")])) == 1
 
 
+def test_session_config_problem_with_nothing_configured_says_how_to_add_one():
+    assert session_config_problem(session_clients()) == NO_SESSION_CONFIG
+
+
+def test_session_config_problem_with_a_broken_config_is_its_error():
+    assert session_config_problem(session_clients(loads=[ConfigError("bad")])) == "bad"
+
+
+def test_session_config_problem_with_a_server_is_none():
+    assert session_config_problem(session_clients(rest_conn("prod"))) is None
+
+
 def test_the_default_session_clients_use_default_session_client(monkeypatch):
     # conftest makes the real factory fail loudly; this checks it is the one used.
     built = []
@@ -2607,6 +2621,38 @@ def test_preview_with_nothing_selected_reports_the_form_problem():
     assert p.problem == "Pick at least one target."
     assert p.text == "0 systems"
     assert p.problem in p.detail
+
+
+def test_preview_with_no_targets_and_no_server_is_a_problem():
+    # Issue 57: both dialects with nothing configured on either side. The
+    # header warns and the side panel opens, as for client relevance alone.
+    p = preview(TargetForm(), inventory=[], session=True, session_problem=NO_SESSION_CONFIG)
+
+    assert p.problem == f"Pick at least one target. {NO_SESSION_CONFIG}"
+    assert p.text == "0 systems"
+    assert NO_SESSION_CONFIG in p.detail
+
+
+def test_preview_with_targets_and_no_server_is_not_a_problem():
+    # The client targets run; the session config row says how to add a server.
+    p = preview(TargetForm(), session=True, session_problem=NO_SESSION_CONFIG)
+
+    assert p.problem is None
+    assert p.systems == len(INV)
+
+
+def test_preview_with_no_server_discovers_clients_as_client_relevance_does():
+    p = preview(
+        TargetForm(),
+        inventory=[],
+        discoverable=True,
+        session=True,
+        session_problem=NO_SESSION_CONFIG,
+    )
+
+    assert p.discovers
+    assert p.problem is None
+    assert p.text == "auto-discovery"
 
 
 def test_preview_container_without_image_is_the_build_targets_message():
