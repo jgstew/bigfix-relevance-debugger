@@ -6,9 +6,11 @@ would say the same thing. Imports only the stdlib and the analyzer's public
 API. Where each would live in the analyzer:
 
 * :func:`fit_reason` -> ``DialectFit.reason``
+  (jgstew/bigfix-relevance-analyzer#277)
 * :data:`METRIC_LABELS` / :func:`metric_label` -> beside
-  ``RelevanceComplexity.contributions``
+  ``RelevanceComplexity.contributions`` (jgstew/bigfix-relevance-analyzer#278)
 * :func:`cost_rule_platforms` -> ``CostRule.platforms``
+  (jgstew/bigfix-relevance-analyzer#279)
 """
 
 from __future__ import annotations
