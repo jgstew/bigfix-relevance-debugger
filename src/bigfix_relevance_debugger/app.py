@@ -105,6 +105,7 @@ from bigfix_relevance_debugger.evaluation import (
     results_tsv,
     run_breakdown,
     running_images,
+    session_config_problem,
     session_result_to_dict,
     session_row_wanted,
     settle_password,
@@ -989,6 +990,7 @@ async def root() -> None:
             discoverable=discoverable(),
             # Only asked when session relevance runs: it reads the config.
             session_servers=expected_session_results() if session else 1,
+            session_problem=session_config_problem() if session else None,
             platforms=state.view.platforms,
             targeting=state.targeting,
         )
@@ -1095,10 +1097,12 @@ async def root() -> None:
                 targets = build_targets(state.form, inventory.targets, state.image_arches)
             except NoTargetsError as exc:
                 problem, targets = exc, []
-                # Client-only relevance and no client target configured at all:
-                # discover some first. With session too, run what is configured.
+                # No client target configured at all: discover some first, unless
+                # session relevance runs on a BigFix server (then run what is
+                # configured). With no server it yields only its config row.
+                serves = session and session_config_problem() is None
                 if needs_discovery(
-                    state.form, inventory.targets, discoverable=discoverable(), session=session
+                    state.form, inventory.targets, discoverable=discoverable(), session=serves
                 ):
                     where = await discover_now()
                     try:
@@ -1806,7 +1810,9 @@ async def root() -> None:
     inventory_task = asyncio.create_task(load_inventory())
     client.on_delete(inventory_task.cancel)
 
+    # The text the page opens with: its analysis, and the editor's squiggles.
     reanalyze()
+    refresh_editor()
 
 
 # Two tabs opened on a first run must not both run discovery; the second

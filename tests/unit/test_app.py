@@ -31,6 +31,7 @@ from bigfix_relevance_debugger import analysis, evaluation
 from bigfix_relevance_debugger import app as app_module
 from bigfix_relevance_debugger.app import Debouncer, build_parser, main
 from bigfix_relevance_debugger.evaluation import (
+    NO_SESSION_CONFIG,
     AnswerTally,
     InventoryLoad,
     LevelResult,
@@ -556,6 +557,25 @@ async def test_the_default_relevance_is_analyzed_on_load(default_editor, user):
     assert "either client or session" in reason.text
     [button] = user.find(marker="breakdown").elements
     assert button.enabled
+
+
+async def test_the_opening_text_reaches_the_editors_language_server(user, monkeypatch):
+    # Squiggles for what the page opens with, before any edit. A default
+    # with a finding shows it; the real default has none.
+    monkeypatch.setattr(app_module, "DEFAULT_RELEVANCE", "name of operating sytem")
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        app_module.RelevanceEditor,
+        "run_method",
+        lambda self, name, *args, **_: calls.append((name, *args)),
+    )
+
+    await user.open("/")
+
+    await wait_for(lambda: published(calls))
+    [params] = published(calls)
+    assert params["text"] == "name of operating sytem"
+    assert params["diagnostics"]
 
 
 async def test_no_relevance_heading_or_examples_picker(user):
@@ -1241,6 +1261,40 @@ async def test_evaluate_discovers_targets_when_none_are_configured(
     [targets] = streamed
     assert [t.kind for t in targets] == ["local"]
     await count_reads(user, "1 system")
+
+
+async def test_with_no_server_evaluate_discovers_clients_for_the_default(
+    default_editor, empty_inventory_user, monkeypatch
+):
+    # Issue 57: the default runs both dialects, but with no BigFix server the
+    # session side yields only its config row, so clients are discovered as
+    # they are for client relevance.
+    user = empty_inventory_user
+    monkeypatch.setattr(app_module, "session_config_problem", lambda *a, **k: NO_SESSION_CONFIG)
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        app_module, "discover_into", fake_discovery(calls, '[hosts.local]\ntransport = "local"\n')
+    )
+
+    async def fake_stream(text, targets, opts, **upstream):
+        yield ClientRelevanceResult(host="local", transport="local", client_relevance=text)
+
+    async def no_session(*args, **kwargs):
+        return
+        yield
+
+    monkeypatch.setattr(app_module, "stream_results", fake_stream)
+    monkeypatch.setattr(app_module, "stream_session", no_session)
+    await user.open("/")
+    await count_reads(user, "auto-discovery")
+
+    user.find(marker="evaluate").click()
+
+    for _ in range(40):
+        if calls:
+            break
+        await asyncio.sleep(0.05)
+    assert calls == [user.inventory_path]
 
 
 async def test_discovery_that_finds_nothing_says_so_and_is_not_repeated(
@@ -2363,8 +2417,12 @@ def fake_session(calls: list[str], *connections: str, **fields):
 
 @pytest.fixture(autouse=True)
 def _one_session_server(monkeypatch):
-    """The target count asks how many deployments there are; one unless a test says."""
+    """The target count asks how many deployments there are; one unless a test says.
+
+    And whether there is a BigFix server at all: there is, unless a test says.
+    """
     monkeypatch.setattr(app_module, "expected_session_results", lambda *args, **kwargs: 1)
+    monkeypatch.setattr(app_module, "session_config_problem", lambda *args, **kwargs: None)
 
 
 def dialect_reason(user) -> str:
@@ -3240,6 +3298,20 @@ async def test_panel_opens_itself_when_there_is_nothing_to_target(user):
     assert side_panel(user).value is True
     assert toggle(user).props["icon"] == "warning"
     assert "Pick at least one target." in hidden_element(user, "target-count").text
+
+
+async def test_with_nothing_configured_the_default_opens_the_panel(
+    default_editor, user, monkeypatch
+):
+    # Issue 57: no client target and no BigFix server is nothing to run, in
+    # both dialects as in one. The panel is where to fix it.
+    monkeypatch.setattr(app_module, "session_config_problem", lambda *a, **k: NO_SESSION_CONFIG)
+    await user.open("/")
+
+    await count_reads(user, "0 systems")
+    assert side_panel(user).value is True
+    assert toggle(user).props["icon"] == "warning"
+    assert "No BigFix server is configured" in hidden_element(user, "target-count").text
 
 
 async def test_panel_opens_itself_after_an_inventory_error(no_inventory, monkeypatch, tmp_path):

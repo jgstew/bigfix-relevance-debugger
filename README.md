@@ -328,12 +328,11 @@ a specific target, select only that one.
 2. The editor opens with a demo statement that is valid as both client and
    session relevance on every OS: the number of date and time properties the
    evaluator has, and today's date. **Evaluate** runs it on every selected
-   system and every configured BigFix server, where the property counts can differ
-   from one to the next. Replace it with `name of operating system`. Live analysis
-   shows a clean parse, the
-   type `singular string` and a low complexity score. Hover or click any
-   badge for more: the platforms it runs on, what singular means, what drives
-   the score.
+   system and every configured BigFix server, where the property counts can
+   differ from one to the next. Replace it with `name of operating system`.
+   Live analysis shows a clean parse, the type `singular string` and a low
+   complexity score. Hover or click any badge for more: the platforms it runs
+   on, what singular means, what drives the score.
 3. Open the side panel from the header (it reads e.g. `5 systems`), untick
    every **Inventory** host with the table's header checkbox, then tick
    **Container**, keep image `debian:11` and Arch `auto`, set qna
@@ -356,9 +355,10 @@ a specific target, select only that one.
    analyzer can fix safely, e.g. `exists values of setting "x" of client`,
    hover `setting` and click the fix, press Mod-. there, or click
    **Fix all safe issues**; Ctrl-Z undoes any of them.
-5. Type `names of files whose (size of it > 1000) of folder "/etc"` and click **Breakdown**. With several targets
-   selected, it picks the best fit itself and says why. Per-level counts appear
-   above any results, so the breakdown is in view whichever you ran last.
+5. Type `names of files whose (size of it > 1000) of folder "/etc"` and
+   click **Breakdown**. With several targets selected, it picks the best fit
+   itself and says why. Per-level counts appear above any results, so the
+   breakdown is in view whichever you ran last.
    The `whose` level shows filtered vs unfiltered counts, e.g. `7 of 43`.
    Hover a row to highlight that level in the editor.
 6. Change the folder to one that doesn't exist (`"/nope"`) and break it down

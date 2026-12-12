@@ -219,7 +219,14 @@ Windows; Linux containers use the host's architecture). Its smoke steps copy
   first (`needs_discovery`, once per file per process; page tests fake
   `app.discover_into`); session-only relevance with no BigFix server shows
   the `config` row saying how to add one; both dialects run what is
-  configured, never discover, and advise adding a server when there is none.
+  configured and advise adding a server when there is none. With no BigFix
+  server (`evaluation.session_config_problem`), both dialects act as client
+  relevance alone for the client side: no client target is a problem that
+  opens the side panel, and Evaluate discovers. The editor opens with
+  `analysis.DEFAULT_RELEVANCE` (both dialects), so this is the first-run
+  path. Page tests open with an empty editor (autouse `blank_editor`) and a
+  server configured (`session_config_problem` faked to None); ask for
+  `default_editor` or patch it to test those.
 - **Every badge says more on hover and on click** (issue 53). A badge or
   chip with no click action of its own gets `app.add_hint(element, text)`:
   a tooltip, and the same text in a popup on click, since touch screens
