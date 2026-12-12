@@ -36,8 +36,9 @@ Entry point: `bigfix_relevance_debugger.app:main`, run via
   - `upstream/`: code meant to be donated to the libraries, one module per
     library (`remote_client_relevance.py`, `relevance_analyzer.py`,
     `remote_session_relevance.py`), each only while it holds something the
-    library hasn't shipped. Today there is none (the `SecretStore` shipped
-    in bigfix-remote-session-relevance 1.7.0). See below.
+    library hasn't shipped. Today: `relevance_analyzer.py` (`fit_reason`,
+    `METRIC_LABELS`/`metric_label`, `cost_rule_platforms`), which
+    `analysis.py` uses for the dialect reason and the badge hints. See below.
 - `tests/unit/`: offline. No Docker, qna, SSH or network.
 
 **Keep NiceGUI out of the headless modules** (`analysis.py`, `evaluation.py`,

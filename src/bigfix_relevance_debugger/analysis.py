@@ -12,14 +12,18 @@ from dataclasses import dataclass
 
 from bigfix_relevance_analyzer import (
     Dialect,
-    DialectFit,
     Finding,
     LintConfig,
     analyze_relevance,
     client_platforms,
     dialect_fit,
     lint_text,
-    lookup,
+)
+
+from bigfix_relevance_debugger.upstream.relevance_analyzer import (
+    cost_rule_platforms,
+    fit_reason,
+    metric_label,
 )
 
 CLIENT = "client"
@@ -194,38 +198,6 @@ class AnalysisView:
         return self.dialect_mode == AUTO and self.run_dialects == (SESSION, CLIENT)
 
 
-def _names(names: tuple[str, ...], limit: int = 3) -> str:
-    shown = ", ".join(names[:limit])
-    return shown + (f" (+{len(names) - limit} more)" if len(names) > limit else "")
-
-
-def _fit_reason(fit: DialectFit) -> str:
-    """Why auto picked what it did, in a phrase."""
-    only = next(iter(fit.dialects)) if len(fit.dialects) == 1 else None
-    match fit.basis:
-        case "resolved":
-            names = fit.session_only if only is Dialect.SESSION else fit.client_only
-            kind = only.value if only else ""
-            return f"only {kind} relevance has {_names(names)}" if names else f"{kind} relevance"
-        case "type-check":
-            return f"only type-checks as {only.value if only else ''} relevance"
-        case "either":
-            return "valid as either client or session relevance"
-        case "unclear":
-            return "type-checks as neither dialect; assuming client relevance"
-        case "mixed":
-            if fit.session_only and fit.client_only:
-                return (
-                    f"mixes session ({_names(fit.session_only)}) and client "
-                    f"({_names(fit.client_only)}) inspectors, so trying both"
-                )
-            return "mixes session and client inspectors, so trying both"
-        case "classified":
-            return f"looks like {only.value if only else ''} relevance"
-        case _:
-            return "nothing says which dialect; assuming client relevance"
-
-
 def _run_dialects(text: str, mode: str) -> tuple[tuple[str, ...], str]:
     if mode not in DIALECT_MODES:
         raise ValueError(f"unknown dialect mode {mode!r}")
@@ -233,7 +205,7 @@ def _run_dialects(text: str, mode: str) -> tuple[tuple[str, ...], str]:
         return DIALECT_MODES[mode], f"set to {mode}"
     fit = dialect_fit(text)
     run = tuple(d for d in (SESSION, CLIENT) if Dialect(d) in fit.dialects)
-    return run, _fit_reason(fit)
+    return run, fit_reason(fit)
 
 
 def name_key(written: str) -> str:
@@ -295,11 +267,6 @@ def _autofix_view(text: str, offset: int, findings: tuple[Finding, ...]) -> Auto
         text=text[:offset] + result.fixed + text[end:],
         applied=sum(result.applied.values()),
     )
-
-
-def _rule_platforms(anchors: tuple[str, ...]) -> tuple[str, ...]:
-    """Client platforms defining any inspector a cost rule names."""
-    return tuple(sorted({p for name in anchors for i in lookup(name) for p in i.platforms}))
 
 
 def summarize(text: str, mode: str = AUTO) -> AnalysisView:
@@ -378,7 +345,7 @@ def summarize(text: str, mode: str = AUTO) -> AnalysisView:
                 label=rule.label,
                 why=rule.why,
                 cost=rule.cost_for(analysis.dialect),
-                platforms=_rule_platforms(rule.anchors),
+                platforms=cost_rule_platforms(rule),
             )
             for rule in analysis.cost_rules
         ),
@@ -394,26 +361,6 @@ def summarize(text: str, mode: str = AUTO) -> AnalysisView:
 
 BADGE_LABEL_MAX = 60
 """Longest badge text before it is cut short; the hint carries the rest."""
-
-_METRIC_WORDS = {
-    "token_count": "length",
-    "max_paren_depth": "nesting",
-    "boolean_operators": "and/or/not",
-    "of_count": "'of's",
-    "max_of_chain": "longest 'of' chain",
-    "whose_clauses": "'whose' filters",
-    "unfiltered_tuple_commas": "unfiltered tuple items",
-    "max_unfiltered_tuple_commas": "widest unfiltered tuple",
-    "conditional_branches": "if/then/else",
-    "max_conditional_depth": "nested ifs",
-    "iteration_keywords": "it/item references",
-    "semicolon_clauses": "; clauses",
-    "string_literals": "strings",
-    "unique_identifiers": "distinct names",
-    "error_tokens": "unreadable text",
-    "evaluation_cost": "evaluation cost",
-}
-"""Plain words for the analyzer's ``RelevanceComplexity`` metric names."""
 
 
 @dataclass(frozen=True)
@@ -516,14 +463,12 @@ def _type_hint(view: AnalysisView) -> str:
     return " ".join(parts)
 
 
-def _metric(name: str) -> str:
-    return _METRIC_WORDS.get(name, name.replace("_", " "))
-
-
 def _complexity_hint(view: AnalysisView, top: int = 3) -> str:
     hint = "Readability plus evaluation cost, as the analyzer scores it; higher is worse."
     if view.complexity_drivers:
-        drivers = ", ".join(f"{_metric(n)} {_num(v)}" for n, v in view.complexity_drivers[:top])
+        drivers = ", ".join(
+            f"{metric_label(n)} {_num(v)}" for n, v in view.complexity_drivers[:top]
+        )
         hint += f" Most of it here: {drivers}."
     return hint
 
