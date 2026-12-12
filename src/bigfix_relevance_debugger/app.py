@@ -47,6 +47,7 @@ from bigfix_relevance_debugger import __version__
 from bigfix_relevance_debugger.analysis import (
     AUTO,
     CLIENT,
+    DEFAULT_RELEVANCE,
     DIALECT_MODES,
     SESSION,
     AnalysisView,
@@ -182,18 +183,6 @@ def name_window_process() -> None:
 
 
 name_window_process()
-
-EXAMPLES = {
-    "name of operating system": "name of operating system",
-    "files bigger than 1000 bytes in /etc": (
-        'names of files whose (size of it > 1000) of folder "/etc"'
-    ),
-    "same, missing folder": 'names of files whose (size of it > 1000) of folder "/nope"',
-    "typo (lint finding)": "name of operating sytem",
-    "parse error": "name of (operating system",
-    "session: computers by name": "names of bes computers",
-    "either dialect": "now",
-}
 
 _DIALECT_LABELS = {mode: mode.capitalize() for mode in DIALECT_MODES}
 
@@ -602,16 +591,8 @@ async def root() -> None:
 
     # --- main: editor, analysis, results ---------------------------------------
     with ui.column().classes("w-full gap-2"):
-        with ui.row().classes("w-full items-center"):
-            ui.label("Relevance").classes("text-subtitle1")
-            ui.space()
-            example = ui.select({v: k for k, v in EXAMPLES.items()}, label="Examples").classes(
-                "w-72"
-            )
-
-        code = RelevanceEditor("", line_wrapping=True).classes("w-full h-40 border")
+        code = RelevanceEditor(DEFAULT_RELEVANCE, line_wrapping=True).classes("w-full h-40 border")
         code.mark("editor")
-        example.on_value_change(lambda e: e.value and code.set_value(e.value))
 
         parse_banner = ui.label().classes("text-negative bfrd-mono")
         analysis_row = ui.row().classes("items-center gap-2")

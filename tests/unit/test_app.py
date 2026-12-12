@@ -485,6 +485,23 @@ def app_started(monkeypatch):
     monkeypatch.setattr(UserNotify, "__call__", notify_like_nicegui)
 
 
+@pytest.fixture(autouse=True)
+def blank_editor(monkeypatch):
+    """Open the page with an empty editor, as it did before issue 57.
+
+    Most page tests are about one dialect or one statement and set their own
+    text; the default runs both dialects, which changes the target count from
+    the moment the page loads. Tests of the default ask for ``default_editor``.
+    """
+    monkeypatch.setattr(app_module, "DEFAULT_RELEVANCE", "")
+
+
+@pytest.fixture
+def default_editor(blank_editor, monkeypatch):
+    """The page as it really opens: with ``analysis.DEFAULT_RELEVANCE``."""
+    monkeypatch.setattr(app_module, "DEFAULT_RELEVANCE", analysis.DEFAULT_RELEVANCE)
+
+
 @pytest.fixture
 async def user(no_inventory):
     async with user_simulation(root=app_module.root) as simulated:
@@ -522,6 +539,34 @@ async def test_page_renders(user):
     await user.should_see("BigFix Relevance Debugger")
     await user.should_see(marker="evaluate")
     await user.should_see(marker="breakdown")
+
+
+async def test_the_editor_opens_with_the_default_relevance(default_editor, user):
+    # Issue 57: something to evaluate straight away, no picking or typing.
+    await user.open("/")
+
+    assert editor(user).value == analysis.DEFAULT_RELEVANCE
+
+
+async def test_the_default_relevance_is_analyzed_on_load(default_editor, user):
+    # Before the debounce could have fired: the page analyzes what it opens with.
+    await user.open("/")
+
+    [reason] = user.find(marker="dialect-reason").elements
+    assert "either client or session" in reason.text
+    [button] = user.find(marker="breakdown").elements
+    assert button.enabled
+
+
+async def test_no_relevance_heading_or_examples_picker(user):
+    # Issue 57: the editor is self-explanatory, and the default replaces Examples.
+    await user.open("/")
+
+    elements = list(user.client.elements.values())
+    assert not [
+        e for e in elements if isinstance(e, ui.select) and e.props.get("label") == "Examples"
+    ]
+    assert not [e for e in elements if isinstance(e, ui.label) and e.text == "Relevance"]
 
 
 async def test_live_analysis_shows_parse_error_with_position(user):
@@ -3022,6 +3067,15 @@ async def test_side_panel_is_collapsed_by_default(inventory_user):
     await inventory_user.open("/")
     await count_reads(inventory_user, "2 systems")
 
+    assert side_panel(inventory_user).value is False
+
+
+async def test_the_default_relevance_counts_both_dialects(default_editor, inventory_user):
+    # Issue 57: the default runs as client and session relevance, so the
+    # header counts the BigFix server as well as the inventory.
+    await inventory_user.open("/")
+
+    await count_reads(inventory_user, "2 systems + BigFix server")
     assert side_panel(inventory_user).value is False
 
 

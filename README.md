@@ -325,7 +325,12 @@ a specific target, select only that one.
 ## Demo script
 
 1. `uvx bigfix-relevance-debugger`
-2. Type `name of operating system`. Live analysis shows a clean parse, the
+2. The editor opens with a demo statement that is valid as both client and
+   session relevance on every OS: the number of date and time properties the
+   evaluator has, and today's date. **Evaluate** runs it on every selected
+   system and every configured BigFix server, where the property counts can differ
+   from one to the next. Replace it with `name of operating system`. Live analysis
+   shows a clean parse, the
    type `singular string` and a low complexity score. Hover or click any
    badge for more: the platforms it runs on, what singular means, what drives
    the score.
@@ -351,8 +356,7 @@ a specific target, select only that one.
    analyzer can fix safely, e.g. `exists values of setting "x" of client`,
    hover `setting` and click the fix, press Mod-. there, or click
    **Fix all safe issues**; Ctrl-Z undoes any of them.
-5. Type `names of files whose (size of it > 1000) of folder "/etc"` (or pick
-   it from **Examples**) and click **Breakdown**. With several targets
+5. Type `names of files whose (size of it > 1000) of folder "/etc"` and click **Breakdown**. With several targets
    selected, it picks the best fit itself and says why. Per-level counts appear
    above any results, so the breakdown is in view whichever you ran last.
    The `whose` level shows filtered vs unfiltered counts, e.g. `7 of 43`.

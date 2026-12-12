@@ -33,6 +33,17 @@ DIALECT_MODES = {
 }
 """Dialect picker choices -> what runs. Session first: its results list first."""
 
+DEFAULT_RELEVANCE = (
+    "(it as string; current date as string) of number of properties whose "
+    '(result type of it = type "date" OR result type of it = type "time")'
+)
+"""What the editor opens with (issue 57): a quick demo every target can run.
+
+Valid in both dialects and on every OS, and the property count differs by
+client version and between client and session, so one Evaluate shows
+something per target. Compound, so Breakdown has levels to show.
+"""
+
 SESSION_BREAKDOWN_REASON = (
     "Breakdown runs client relevance; session relevance can't break down yet."
 )
