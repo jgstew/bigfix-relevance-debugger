@@ -75,4 +75,4 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-push, manual]
-        entry: uv run --frozen pytest -q
+        entry: uv run --frozen pytest -q --no-cov

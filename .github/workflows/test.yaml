@@ -61,9 +61,15 @@ jobs:
       - name: uv sync --locked
         run: uv sync --locked
 
-      # flags live in [tool.pytest.ini_options] in pyproject.toml, not here
+      # flags live in [tool.pytest.ini_options] in pyproject.toml, not here,
+      # including --cov: [tool.coverage.report] fail_under fails this step
       - name: pytest
         run: uv run --frozen pytest
+
+      # the coverage table on the run page, even when the floor failed pytest
+      - name: coverage summary
+        if: ${{ !cancelled() }}
+        run: uv run --frozen coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: ruff check
         run: uv run --frozen ruff check src tests
