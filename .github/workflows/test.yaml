@@ -173,7 +173,7 @@ jobs:
         # workflow_call, github.event_name is the caller's (push or
         # workflow_dispatch), so a release is never treated as a PR. An input
         # the trigger doesn't define (push, pull_request) is null, so false.
-        os: ${{ fromJSON((github.event_name == 'pull_request' || inputs.macos) && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'pull_request' || inputs.macos) && '["ubuntu-latest", "macos-26-intel", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     defaults:
       run:
         # Git Bash on Windows, so the dist/*.whl glob and the script below

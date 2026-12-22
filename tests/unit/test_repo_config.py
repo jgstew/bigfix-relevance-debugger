@@ -168,7 +168,7 @@ def test_macos_smoke_runs_by_default_only_on_pull_requests(event_name, macos_inp
     """macOS runners queue for a long time, so main and release runs opt in to them."""
     oses = smoke_oses(event_name, macos_input)
     assert {"ubuntu-latest", "windows-latest"} <= set(oses)
-    assert ("macos-latest" in oses) is wanted
+    assert ("macos-26-intel" in oses) is wanted
 
 
 @pytest.mark.parametrize("name", ["test.yaml", "tag_and_release.yaml"])
