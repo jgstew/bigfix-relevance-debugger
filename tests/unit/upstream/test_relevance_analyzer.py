@@ -59,6 +59,42 @@ def test_fit_reason_for_mixed_without_names():
     assert fit_reason(fit) == "mixes session and client inspectors, so trying both"
 
 
+@pytest.mark.parametrize(
+    ("session_only", "client_only"), [(("bes computers",), ()), ((), ("files",))]
+)
+def test_fit_reason_for_mixed_with_names_on_one_side_only(session_only, client_only):
+    # Names only when both sides have some; one side alone reads as no names.
+    fit = DialectFit(
+        dialects=frozenset({Dialect.CLIENT, Dialect.SESSION}),
+        basis="mixed",
+        session_only=session_only,
+        client_only=client_only,
+    )
+
+    assert fit_reason(fit) == "mixes session and client inspectors, so trying both"
+
+
+@pytest.mark.parametrize("dialects", [frozenset({Dialect.CLIENT, Dialect.SESSION}), frozenset()])
+@pytest.mark.parametrize(
+    ("basis", "client_only", "reason"),
+    [
+        ("resolved", ("files",), "only  relevance has files"),
+        ("resolved", (), " relevance"),
+        ("type-check", (), "only type-checks as  relevance"),
+        ("classified", (), "looks like  relevance"),
+    ],
+)
+def test_fit_reason_names_no_dialect_unless_there_is_exactly_one(
+    dialects, basis, client_only, reason
+):
+    # Pins today's wording, double space included: these bases don't come
+    # with two dialects or none from dialect_fit, and the blank is a known
+    # oddity to fix on its own, not while moving the code.
+    fit = DialectFit(dialects=dialects, basis=basis, client_only=client_only)
+
+    assert fit_reason(fit) == reason
+
+
 def test_fit_reason_names_at_most_three_then_counts_the_rest():
     fit = DialectFit(
         dialects=frozenset({Dialect.CLIENT}),
@@ -104,6 +140,28 @@ def test_every_label_names_a_complexity_metric():
     fields = {f.name for f in dataclasses.fields(RelevanceComplexity)}
 
     assert set(METRIC_LABELS) <= fields
+
+
+def test_metric_labels_say_exactly_this():
+    # These words reach the badge hints and the bridge's `badges` (the iOS app).
+    assert dict(METRIC_LABELS) == {
+        "token_count": "length",
+        "max_paren_depth": "nesting",
+        "boolean_operators": "and/or/not",
+        "of_count": "'of's",
+        "max_of_chain": "longest 'of' chain",
+        "whose_clauses": "'whose' filters",
+        "unfiltered_tuple_commas": "unfiltered tuple items",
+        "max_unfiltered_tuple_commas": "widest unfiltered tuple",
+        "conditional_branches": "if/then/else",
+        "max_conditional_depth": "nested ifs",
+        "iteration_keywords": "it/item references",
+        "semicolon_clauses": "; clauses",
+        "string_literals": "strings",
+        "unique_identifiers": "distinct names",
+        "error_tokens": "unreadable text",
+        "evaluation_cost": "evaluation cost",
+    }
 
 
 def test_metric_label_falls_back_to_the_name_in_words():

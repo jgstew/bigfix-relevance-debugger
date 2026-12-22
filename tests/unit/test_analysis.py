@@ -305,6 +305,9 @@ def test_span_leads_match_lint_for_every_use_of_a_name():
         ("nme", "nme"),
         ("Operating  Sytem", "operating sytem"),
         ("operating\n\tSYSTEM", "operating system"),
+        (" Operating System ", "operating system"),
+        # lower(), not casefold(): ß stays ß
+        ("STRASSE ß", "strasse ß"),
     ],
 )
 def test_name_key_folds_case_and_spacing(written, key):
