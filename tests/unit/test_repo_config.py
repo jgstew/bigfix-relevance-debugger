@@ -29,6 +29,14 @@ def pre_commit_rev_version(repo: str) -> str:
     return match.group(1)
 
 
+def test_requires_python_is_3_11_5():
+    # The floor across jgstew's BigFix tools: dependencies have started to need
+    # 3.11.5 (every fixed soupsieve, for one), and a bare >=3.11 makes uv keep
+    # a vulnerable release for 3.11.0-3.11.4.
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["requires-python"] == ">=3.11.5"
+
+
 def test_pre_commit_ruff_matches_the_locked_ruff():
     # test.yaml runs `uv run ruff` (uv.lock) and pre-commit.yaml runs the
     # ruff-pre-commit hook; both gate a release, so a formatting difference
