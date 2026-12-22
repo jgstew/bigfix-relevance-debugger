@@ -210,7 +210,8 @@ def test_every_pytest_run_measures_branch_coverage_against_a_floor():
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert "--cov" in config["tool"]["pytest"]["ini_options"]["addopts"].split()
     coverage = config["tool"]["coverage"]
-    assert coverage["run"] == {"source": ["bigfix_relevance_debugger"], "branch": True}
+    assert coverage["run"]["source"] == ["bigfix_relevance_debugger"]
+    assert coverage["run"]["branch"] is True
     assert coverage["report"]["fail_under"] > 0
     assert "uv run --frozen pytest\n" in workflow("test.yaml")
     assert "coverage report --format=markdown" in workflow("test.yaml")

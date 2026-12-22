@@ -55,6 +55,7 @@ modules, not in `app.py`.
 ```bash
 uv sync
 uv run pytest
+uv run pytest --no-cov tests/unit/test_x.py   # a focused run
 uv run ruff check src tests
 uv run ruff format src tests
 uv run pyright src tests
@@ -63,8 +64,9 @@ scripts/ci_local.sh   # approximate CI locally (act + Docker) when GitHub Action
 
 `pytest` measures branch coverage on every run (`addopts` in
 `pyproject.toml`) and fails below `[tool.coverage.report] fail_under`. Only
-ever raise that floor; `--no-cov` skips coverage for a quick run, as the
-pre-push hook does.
+ever raise that floor. A focused run (one file, `-k`) covers too little to
+reach it and exits 1 even when every test passes, so pass `--no-cov` to it,
+as the pre-push hook does; otherwise its exit code means nothing.
 
 `scripts/ci_local.sh --help` lists its jobs and how it differs from CI (no
 Windows; Linux containers use the host's architecture). Its smoke steps copy
