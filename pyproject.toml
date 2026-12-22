@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 authors = [
     { name = "JGStew", email = "admin@jgstew.com" },
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 keywords = ["bigfix", "qna", "client-relevance", "session-relevance", "rest-api", "bigfix-explorer", "web-reports", "relevance", "debugger", "nicegui"]
 classifiers = [
   "Development Status :: 3 - Alpha",
