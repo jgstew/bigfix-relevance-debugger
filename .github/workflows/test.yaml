@@ -40,8 +40,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # the oldest version requires-python allows, and the newest in the
-        # classifiers; keep both in step with pyproject.toml
+        # the oldest minor version requires-python allows (setup-python installs
+        # the newest 3.11.x, which is >= the 3.11.5 floor), and the newest in
+        # the classifiers; keep both in step with pyproject.toml
         python: ["3.11", "3.13"]
     env:
       # overrides .python-version for every uv command below

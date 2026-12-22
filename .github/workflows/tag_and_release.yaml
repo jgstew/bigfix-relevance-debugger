@@ -77,7 +77,7 @@ jobs:
 
       # `[project] version` in pyproject.toml is the single source of truth:
       # __version__ reads the installed package metadata, so there is no
-      # second place to bump. tomllib is stdlib on 3.11.5+, and the runner's
+      # second place to bump. tomllib is stdlib on 3.11+, and the runner's
       # preinstalled python is new enough, so no setup-python step is needed.
       #
       # Only the normalized PEP 440 spelling is accepted (X.Y.Z, then
