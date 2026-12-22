@@ -312,7 +312,9 @@ def test_span_leads_match_lint_for_every_use_of_a_name():
 )
 def test_name_key_folds_case_and_spacing(written, key):
     assert name_key(written) == key
-    assert name_key.__module__ == analysis.__name__  # app glue: the analyzer won't ship it
+    # Here only until the debugger switches to the analyzer's normalize_phrase
+    # (jgstew/bigfix-relevance-analyzer#290), which these cases pin it against.
+    assert name_key.__module__ == analysis.__name__
 
 
 def test_other_spans_have_no_leads():
