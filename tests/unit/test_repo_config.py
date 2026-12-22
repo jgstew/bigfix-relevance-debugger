@@ -200,3 +200,17 @@ def test_release_passes_its_macos_choice_to_the_test_gate():
     assert gate
     # `== true`: on a push the input is null, which must mean false
     assert "macos: ${{ inputs.macos == true }}" in gate.group(1)
+
+
+def test_every_pytest_run_measures_branch_coverage_against_a_floor():
+    """Issue 60: CI's plain `pytest` measures coverage and fails below the floor.
+
+    The floor is only ever raised, so this pins that there is one, not its value.
+    """
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "--cov" in config["tool"]["pytest"]["ini_options"]["addopts"].split()
+    coverage = config["tool"]["coverage"]
+    assert coverage["run"] == {"source": ["bigfix_relevance_debugger"], "branch": True}
+    assert coverage["report"]["fail_under"] > 0
+    assert "uv run --frozen pytest\n" in workflow("test.yaml")
+    assert "coverage report --format=markdown" in workflow("test.yaml")

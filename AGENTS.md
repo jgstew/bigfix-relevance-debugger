@@ -61,6 +61,11 @@ uv run pyright src tests
 scripts/ci_local.sh   # approximate CI locally (act + Docker) when GitHub Actions is down
 ```
 
+`pytest` measures branch coverage on every run (`addopts` in
+`pyproject.toml`) and fails below `[tool.coverage.report] fail_under`. Only
+ever raise that floor; `--no-cov` skips coverage for a quick run, as the
+pre-push hook does.
+
 `scripts/ci_local.sh --help` lists its jobs and how it differs from CI (no
 Windows; Linux containers use the host's architecture). Its smoke steps copy
 `test.yaml`'s `smoke` job, so change both together.

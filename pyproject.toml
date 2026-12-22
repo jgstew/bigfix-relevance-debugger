@@ -42,6 +42,7 @@ dev = [
     "pyright>=1.1.414",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.0",
 ]
 
@@ -86,6 +87,22 @@ testpaths = ["tests"]
 # only because it has no callback; the app must choose its trust explicitly.
 # tests/conftest.py re-arms the library's once-per-process warning per test.
 filterwarnings = ["error:TrustStore with no callback:DeprecationWarning"]
+# Branch coverage on every run, CI included; [tool.coverage.report] fail_under
+# fails the run below the floor. The pre-push hook passes --no-cov.
+addopts = "--cov --cov-report=term-missing"
+
+[tool.coverage.run]
+source = ["bigfix_relevance_debugger"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+# The measured total, rounded down. Only ever raise it.
+fail_under = 96
 
 [tool.ruff]
 line-length = 100
