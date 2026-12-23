@@ -33,9 +33,12 @@ def fit_reason(fit: DialectFit, *, limit: int = 3) -> str:
 
     ``"only session relevance has bes computers"``, ``"valid as either client
     or session relevance"``, ... Names the references that decided it, at
-    most ``limit`` of them and then how many more. A basis this doesn't know
-    reads as the ``"default"`` one.
+    most ``limit`` (at least 1) of them and then how many more. A basis this
+    doesn't know reads like the ``"default"`` one, but names the dialects
+    ``fit`` chose.
     """
+    if limit < 1:
+        raise ValueError(f"limit must be at least 1, not {limit}")
     only = next(iter(fit.dialects)) if len(fit.dialects) == 1 else None
     kind = only.value if only else ""
     match fit.basis:
@@ -62,7 +65,9 @@ def fit_reason(fit: DialectFit, *, limit: int = 3) -> str:
         case "classified":
             return f"looks like {kind} relevance"
         case _:
-            return "nothing says which dialect; assuming client relevance"
+            if only is None:
+                return "nothing says which dialect, so trying both"
+            return f"nothing says which dialect; assuming {kind} relevance"
 
 
 METRIC_LABELS: Mapping[str, str] = MappingProxyType(

@@ -11,6 +11,7 @@ import dataclasses
 import pytest
 from bigfix_relevance_analyzer import (
     COST_RULES,
+    CostRule,
     Dialect,
     DialectFit,
     RelevanceComplexity,
@@ -36,6 +37,7 @@ from bigfix_relevance_debugger.upstream.relevance_analyzer import (
         ("name of operating system", "only type-checks as client relevance"),
         ("name of operating sytem", "type-checks as neither dialect; assuming client relevance"),
         ("name of (operating system", "nothing says which dialect; assuming client relevance"),
+        ("names of (bes computers", "looks like session relevance"),
         (
             'names of (bes fixlets; files of folder "/tmp")',
             "mixes session (bes fixlets) and client (files, folder) inspectors, so trying both",
@@ -44,13 +46,6 @@ from bigfix_relevance_debugger.upstream.relevance_analyzer import (
 )
 def test_fit_reason_says_why_in_a_phrase(text, reason):
     assert fit_reason(dialect_fit(text)) == reason
-
-
-def test_fit_reason_for_a_classified_statement():
-    # Not reachable from a short text reliably, so built directly.
-    fit = DialectFit(dialects=frozenset({Dialect.SESSION}), basis="classified")
-
-    assert fit_reason(fit) == "looks like session relevance"
 
 
 def test_fit_reason_for_mixed_without_names():
@@ -70,17 +65,37 @@ def test_fit_reason_names_at_most_three_then_counts_the_rest():
     assert fit_reason(fit, limit=5) == "only client relevance has a, b, c, d, e"
 
 
+@pytest.mark.parametrize("limit", [0, -1])
+def test_fit_reason_refuses_a_limit_below_one(limit):
+    fit = DialectFit(dialects=frozenset({Dialect.CLIENT}), basis="resolved", client_only=("a",))
+
+    with pytest.raises(ValueError, match="limit"):
+        fit_reason(fit, limit=limit)
+
+
 def test_fit_reason_for_resolved_without_names_names_the_dialect():
     fit = DialectFit(dialects=frozenset({Dialect.SESSION}), basis="resolved")
 
     assert fit_reason(fit) == "session relevance"
 
 
-def test_fit_reason_has_a_phrase_for_an_unknown_basis():
-    # A basis added later still gets a sentence, not an exception.
-    fit = DialectFit(dialects=frozenset({Dialect.CLIENT}), basis="something new")
+@pytest.mark.parametrize(
+    ("dialects", "reason"),
+    [
+        ({Dialect.CLIENT}, "nothing says which dialect; assuming client relevance"),
+        ({Dialect.SESSION}, "nothing says which dialect; assuming session relevance"),
+        (
+            {Dialect.CLIENT, Dialect.SESSION},
+            "nothing says which dialect, so trying both",
+        ),
+    ],
+)
+def test_fit_reason_for_an_unknown_basis_follows_its_dialects(dialects, reason):
+    # A basis added later still gets a sentence, not an exception, and it
+    # agrees with the dialects that will run.
+    fit = DialectFit(dialects=frozenset(dialects), basis="something new")
 
-    assert fit_reason(fit) == "nothing says which dialect; assuming client relevance"
+    assert fit_reason(fit) == reason
 
 
 # --- metric labels -----------------------------------------------------------------
@@ -131,3 +146,21 @@ def test_cost_rule_platforms_are_the_client_platforms_of_its_inspectors():
 
 def test_cost_rule_platforms_of_a_session_rule_are_empty():
     assert cost_rule_platforms(_rule("applicable computer expansion")) == ()
+
+
+# --- still ours ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("owner", "attribute"),
+    [(DialectFit, "reason"), (CostRule, "platforms")],
+)
+def test_the_analyzer_has_not_shipped_these_yet(owner, attribute):
+    """Once it has, delete ours and use the analyzer's (AGENTS.md's upstream rule).
+
+    test_upstream_rules.py only catches a top-level name the analyzer exports
+    (as METRIC_LABELS would be); these are planned as attributes, so it can't.
+    """
+    assert not hasattr(owner, attribute), (
+        f"the analyzer now has {owner.__name__}.{attribute}: drop ours and use it"
+    )
